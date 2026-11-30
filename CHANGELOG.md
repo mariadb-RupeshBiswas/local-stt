@@ -6,6 +6,14 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.6] - 2026-11-30
+
+### Changed
+
+- Tauri 2.12.7 and tauri-build 2.7.6 (bug-fix releases), and cc 1.11.3.
+- CI: cargo-deny-action 2.1.3, setup-uv 10.4.0, CodeQL action 4.39.4; UI checks on
+  playwright-core 1.65.1.
+
 ## [0.14.5] - 2026-11-27
 
 ### Added
