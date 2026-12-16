@@ -388,8 +388,7 @@ pub fn refresh_update_menu(app: &AppHandle) {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = tray_menu(app, None, false)?;
     TrayIconBuilder::with_id("tray")
-        .icon(tauri::include_image!("icons/tray.png"))
-        .icon_as_template(true)
+        .icon_templated(tauri::include_image!("icons/tray.png"))
         .tooltip(tray_tooltip(&shared(app)))
         .menu(&menu)
         .show_menu_on_left_click(true)
