@@ -6,6 +6,17 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Tauri 2.13.1 and tauri-build 2.8.1, sha2 0.11.3, cc 1.14.0. The tray icon uses
+  `icon_templated`, which replaces the deprecated `icon_as_template`.
+
+### Security
+
+- serde_json 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659; serde
+  1.0.230 and pin-project-lite 0.2.19 replace yanked releases. The weekly cargo-deny run on
+  `main` failed on these since 4 Dec 2026.
+
 ## [0.14.6] - 2026-11-30
 
 ### Changed
