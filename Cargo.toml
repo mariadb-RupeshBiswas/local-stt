@@ -49,7 +49,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Power",
 ] }
 # Zoom's participant list for note speaker names (UI Automation COM interfaces, which windows-sys does not carry).
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Storage_Xps",
