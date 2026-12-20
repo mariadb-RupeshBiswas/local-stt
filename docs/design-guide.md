@@ -26,7 +26,8 @@ layout on Windows, with opaque surfaces where Windows has no native glass.
 ### Tokens
 
 Use the variables in [`ui/tokens.css`](../ui/tokens.css); do not write raw colours or sizes
-in component CSS (a 1 px hairline is the one exception).
+in component CSS (a 1 px hairline is the one exception, and system colour keywords such as
+`ButtonText` and `Highlight` are the other, inside `@media (forced-colors: active)`).
 
 - **Spacing:** a 4 px grid, `--s1` (4) to `--s8` (32).
 - **Radius:** `--r-sm` 10 px (fields, small buttons), `--r-md` 14 px (cards), `--r-lg` 22 px
