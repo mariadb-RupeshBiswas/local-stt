@@ -192,6 +192,12 @@ pub fn ask_screen_access() -> bool {
     true
 }
 
+/// Puts back any accessibility switch the call readers turned on in a browser, once the note is over.
+pub fn release_wakes() {
+    #[cfg(target_os = "macos")]
+    macos::release_wakes();
+}
+
 /// The name in a mini window's "Talking: Priya" line.
 pub fn talking_label(text: &str) -> Option<String> {
     let rest = text.trim().strip_prefix("Talking:")?;
