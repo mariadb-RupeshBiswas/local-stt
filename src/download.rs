@@ -421,6 +421,16 @@ fn fetch_and_verify(
         }
     }
 
+    verify_and_place(part, dest, sha256_hex, plan.stopped)
+}
+
+// A stop that lands while the file is hashed ends here, with the complete file kept for the next try.
+fn verify_and_place(
+    part: &Path,
+    dest: &Path,
+    sha256_hex: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), Failure> {
     let actual =
         sha256_file(part).map_err(|e| Failure::discard(format!("cannot hash download: {e}")))?;
     if !actual.eq_ignore_ascii_case(sha256_hex) {
@@ -431,6 +441,9 @@ fn fetch_and_verify(
             },
             keep_part: false,
         });
+    }
+    if stopped() {
+        return Err(Failure::stopped());
     }
     std::fs::rename(part, dest)
         .map_err(|e| Failure::discard(format!("cannot move download into place: {e}")))
@@ -792,5 +805,26 @@ mod tests {
         let err = download_with(&file_url(&src), &sha, &empty, &|_| {}, &plan).unwrap_err();
         assert_eq!(err, STOPPED);
         assert!(!part_path(&empty).exists());
+    }
+
+    #[test]
+    fn a_stop_during_the_checksum_pass_keeps_the_complete_file_and_places_nothing() {
+        let dir = scratch("late-stop");
+        let part = dir.join("m.bin.part");
+        let dest = dir.join("m.bin");
+        std::fs::write(&part, b"0123456789").unwrap();
+        let sha = sha_of(b"0123456789");
+        let err = verify_and_place(&part, &dest, &sha, &|| true)
+            .err()
+            .unwrap();
+        assert!(matches!(err.fault, Fault::Stopped) && err.keep_part);
+        assert!(part.exists() && !dest.exists());
+        // A bad file is still discarded, stopped or not.
+        let bad = verify_and_place(&part, &dest, &"0".repeat(64), &|| true)
+            .err()
+            .unwrap();
+        assert!(matches!(bad.fault, Fault::Checksum { .. }) && !bad.keep_part);
+        assert!(verify_and_place(&part, &dest, &sha, &|| false).is_ok());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"0123456789");
     }
 }
