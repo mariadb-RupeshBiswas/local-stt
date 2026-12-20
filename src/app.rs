@@ -1349,9 +1349,14 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64) {
     } else {
         None
     };
-    if let Err(e) = clipboard::write_private(&text) {
+    if let Err(e) = clipboard::write_private_retrying(&text) {
         diag::log(&format!("clipboard write failed: {e}"));
-        return fail(app, &format!("Clipboard unavailable: {e}"), cfg.sounds);
+        // The words are already transcribed; History is the only place left to keep them.
+        let saved = record(&cfg, &model, &text, duration_ms, true);
+        if saved {
+            let _ = app.emit("history-changed", ());
+        }
+        return fail(app, copy_failed_label(saved), cfg.sounds);
     }
     let mut pasted = !cfg.paste;
     let mut elevated_target = false;
@@ -1419,9 +1424,10 @@ fn unpasted_label(elevated_target: bool, windows: bool) -> &'static str {
     }
 }
 
-fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) {
+/// True when the entry reached the history file.
+fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) -> bool {
     if !cfg.save_history {
-        return;
+        return false;
     }
     let entry = history::Entry {
         id: 0,
@@ -1431,7 +1437,15 @@ fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) {
         model: model.to_string(),
         ok,
     };
-    let _ = history::append(&paths::history_path(), &entry);
+    history::append(&paths::history_path(), &entry).is_ok()
+}
+
+fn copy_failed_label(saved_in_history: bool) -> &'static str {
+    if saved_in_history {
+        "Copy failed. Text saved in History"
+    } else {
+        "Copy failed. Dictate again"
+    }
 }
 
 pub fn model_name(id: ModelId) -> &'static str {
@@ -1840,6 +1854,15 @@ mod tests {
         assert!(restore_after(true, true));
         assert!(!restore_after(true, false));
         assert!(!restore_after(false, true));
+    }
+
+    #[test]
+    fn copy_failed_label_says_only_what_happened() {
+        assert_eq!(
+            copy_failed_label(true),
+            "Copy failed. Text saved in History"
+        );
+        assert_eq!(copy_failed_label(false), "Copy failed. Dictate again");
     }
 
     #[test]
