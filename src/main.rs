@@ -287,6 +287,13 @@ fn install() -> Result<(), String> {
 }
 
 fn uninstall() -> Result<(), String> {
+    // A running copy would keep its files open and its icon in the menu bar or tray after the removal.
+    if local_stt::instance::another_running(&paths::data_dir()) {
+        return Err(
+            "local-stt is running. Quit it from the menu bar or tray first, then run uninstall again."
+                .into(),
+        );
+    }
     // Report only what this machine had, so a clean one is not told about a login item or data.
     let mut notes = Vec::new();
     // Removal always runs, so a failed is_enabled check (reg.exe on Windows) cannot leave a login item.
