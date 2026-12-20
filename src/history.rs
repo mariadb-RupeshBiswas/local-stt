@@ -132,6 +132,19 @@ fn append_line(path: &Path, e: &Entry) -> std::io::Result<()> {
 }
 
 pub fn read_newest_first(path: &Path, limit: usize) -> std::io::Result<Vec<Entry>> {
+    newest_first_where(path, limit, |_| true)
+}
+
+/// Newest first, up to `limit` of the entries whose text holds `needle` (lowercase), from the whole file.
+pub fn search_newest_first(path: &Path, needle: &str, limit: usize) -> std::io::Result<Vec<Entry>> {
+    newest_first_where(path, limit, |e| e.text.to_lowercase().contains(needle))
+}
+
+fn newest_first_where(
+    path: &Path,
+    limit: usize,
+    keep: impl Fn(&Entry) -> bool,
+) -> std::io::Result<Vec<Entry>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -144,7 +157,9 @@ pub fn read_newest_first(path: &Path, limit: usize) -> std::io::Result<Vec<Entry
             break;
         }
         if let Ok(entry) = serde_json::from_slice::<Entry>(line) {
-            entries.push(entry);
+            if keep(&entry) {
+                entries.push(entry);
+            }
         }
     }
     Ok(entries)
@@ -308,5 +323,31 @@ mod tests {
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+    #[test]
+    fn search_reaches_past_the_newest_entries_and_ignores_case() {
+        let p = tmp("search");
+        let _ = clear(&p);
+        append(&p, &e(1, "The Budget meeting moved")).unwrap();
+        for i in 2..=40 {
+            append(&p, &e(i, "something else entirely")).unwrap();
+        }
+        append(&p, &e(41, "Budget again")).unwrap();
+        let hits = search_newest_first(&p, "budget", 10).unwrap();
+        assert_eq!(
+            hits.iter().map(|x| x.ts_ms).collect::<Vec<_>>(),
+            vec![41, 1]
+        );
+        assert!(read_newest_first(&p, 10)
+            .unwrap()
+            .iter()
+            .all(|x| x.ts_ms > 1));
+        assert_eq!(search_newest_first(&p, "budget", 1).unwrap().len(), 1);
+        assert!(search_newest_first(&p, "nothing like it", 10)
+            .unwrap()
+            .is_empty());
+        assert!(search_newest_first(&tmp("search-none"), "x", 10)
+            .unwrap()
+            .is_empty());
     }
 }

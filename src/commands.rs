@@ -10,6 +10,7 @@ use tauri::{AppHandle, State};
 
 const HISTORY_LIMIT: usize = 500;
 const MAX_DELETE_IDS: usize = 10_000;
+const MAX_QUERY_CHARS: usize = 200;
 // A four-hour meeting note is about 250,000 characters.
 const MAX_COPY_CHARS: usize = 1_000_000;
 
@@ -309,9 +310,35 @@ pub fn summarize_note(app: AppHandle, id: String) -> Result<(), String> {
     crate::summary::run::start_summarize(app, id)
 }
 
+/// A search box's text ready to match: None when blank, lowercase otherwise, Err when too long.
+fn clean_query(query: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = query else {
+        return Ok(None);
+    };
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.chars().count() > MAX_QUERY_CHARS {
+        return Err("Search for 200 characters or fewer.".into());
+    }
+    Ok(Some(text.to_lowercase()))
+}
+
+/// The newest 500 dictations, or with a search the newest 500 matches among every saved one.
 #[tauri::command]
-pub fn get_history() -> Result<Vec<history::Entry>, String> {
-    history::read_newest_first(&paths::history_path(), HISTORY_LIMIT).map_err(|e| e.to_string())
+pub async fn get_history(query: Option<String>) -> Result<Vec<history::Entry>, String> {
+    let needle = clean_query(query)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = paths::history_path();
+        match needle {
+            Some(needle) => history::search_newest_first(&path, &needle, HISTORY_LIMIT),
+            None => history::read_newest_first(&path, HISTORY_LIMIT),
+        }
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -572,9 +599,16 @@ pub fn open_keyboard_settings() -> Result<(), String> {
     Ok(())
 }
 
+/// Every note, or with a search the notes whose title or transcript holds the text, each with a snippet.
 #[tauri::command]
-pub fn list_notes() -> Vec<crate::notes::Listed> {
-    crate::notes::list()
+pub async fn list_notes(query: Option<String>) -> Result<Vec<crate::notes::Listed>, String> {
+    let needle = clean_query(query)?;
+    tauri::async_runtime::spawn_blocking(move || match needle {
+        Some(needle) => crate::notes::search(&needle),
+        None => crate::notes::list(),
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -735,6 +769,35 @@ mod tests {
     #[test]
     fn non_object_patch_rejected() {
         assert!(merge_patch(&Config::default(), &json!([1, 2])).is_err());
+    }
+
+    #[test]
+    fn a_blank_search_changes_nothing_and_a_real_one_is_lowercased() {
+        assert_eq!(clean_query(None), Ok(None));
+        assert_eq!(clean_query(Some(String::new())), Ok(None));
+        assert_eq!(clean_query(Some(" \t\n ".into())), Ok(None));
+        assert_eq!(
+            clean_query(Some("  Budget Review ".into())),
+            Ok(Some("budget review".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_search_over_200_characters_is_refused() {
+        assert!(clean_query(Some("a".repeat(200))).is_ok());
+        assert!(clean_query(Some("a".repeat(201))).is_err());
+        assert_eq!(
+            clean_query(Some(format!("{}  ", "a".repeat(200))))
+                .unwrap()
+                .map(|q| q.len()),
+            Some(200)
+        );
+        assert_eq!(
+            clean_query(Some("é".repeat(200)))
+                .unwrap()
+                .map(|q| q.chars().count()),
+            Some(200)
+        );
     }
 
     #[test]

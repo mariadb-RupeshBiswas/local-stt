@@ -74,6 +74,9 @@ pub struct Listed {
     pub source: Option<String>,
     pub status: Status,
     pub first_line: String,
+    /// About 120 characters around the first transcript match; only when a search matched the transcript.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
 }
 
 // The worker appends while the UI renames or deletes; one lock keeps every file whole.
@@ -363,6 +366,15 @@ fn get_locked(id: &str) -> std::io::Result<Note> {
 
 /// Every note, newest first. ponytail: reads each file; fine for hundreds of notes, index them past that.
 pub fn list() -> Vec<Listed> {
+    list_matching(None)
+}
+
+/// The notes whose title or any transcript line holds `needle` (lowercase), newest first, with a snippet.
+pub fn search(needle: &str) -> Vec<Listed> {
+    list_matching(Some(needle))
+}
+
+fn list_matching(needle: Option<&str>) -> Vec<Listed> {
     let _guard = files();
     let mut ids = ids_with("json");
     for live in ids_with("jsonl") {
@@ -373,22 +385,57 @@ pub fn list() -> Vec<Listed> {
     let mut rows: Vec<Listed> = ids
         .iter()
         .filter_map(|id| get_locked(id).ok())
-        .map(|n| Listed {
-            first_line: n
-                .segments
-                .first()
-                .map(|s| s.text.chars().take(FIRST_LINE_CHARS).collect())
-                .unwrap_or_default(),
-            id: n.id,
-            title: n.title,
-            started_ms: n.started_ms,
-            ended_ms: n.ended_ms,
-            source: n.source,
-            status: n.status,
+        .filter_map(|n| {
+            // A line cut in two segments is not matched across the cut; the next pause is a new line anyway.
+            let snippet = needle.and_then(|q| n.segments.iter().find_map(|s| snippet(&s.text, q)));
+            let title_hit = needle.is_some_and(|q| n.title.to_lowercase().contains(q));
+            if needle.is_some() && snippet.is_none() && !title_hit {
+                return None;
+            }
+            Some(Listed {
+                first_line: n
+                    .segments
+                    .first()
+                    .map(|s| s.text.chars().take(FIRST_LINE_CHARS).collect())
+                    .unwrap_or_default(),
+                id: n.id,
+                title: n.title,
+                started_ms: n.started_ms,
+                ended_ms: n.ended_ms,
+                source: n.source,
+                status: n.status,
+                snippet,
+            })
         })
         .collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     rows
+}
+
+const SNIPPET_CHARS: usize = 120;
+// Characters kept before the match, so it sits near the start of the shown text.
+const SNIPPET_LEAD: usize = 40;
+
+// The words around the first match of `needle` (lowercase), on one line, with "..." where it was cut.
+fn snippet(text: &str, needle: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let at = lower.find(needle)?;
+    let chars: Vec<char> = text.chars().collect();
+    // A few letters lowercase to two, which shifts positions; then the snippet starts at the top.
+    let hit = if lower.chars().count() == chars.len() {
+        lower[..at].chars().count()
+    } else {
+        0
+    };
+    let start = hit.saturating_sub(SNIPPET_LEAD);
+    let end = (start + SNIPPET_CHARS).min(chars.len());
+    let body: String = chars[start..end]
+        .iter()
+        .map(|c| if c.is_whitespace() { ' ' } else { *c })
+        .collect();
+    let lead = if start > 0 { "..." } else { "" };
+    let tail = if end < chars.len() { "..." } else { "" };
+    Some(format!("{lead}{}{tail}", body.trim()))
 }
 
 pub fn rename(id: &str, title: &str) -> std::io::Result<Note> {
@@ -780,5 +827,73 @@ mod tests {
         let rows = list();
         assert_eq!(rows[0].id, "00000000000000f2");
         assert_eq!(rows[0].first_line, "Opening line.");
+    }
+
+    #[test]
+    fn search_matches_the_title_or_any_line_and_shows_where() {
+        let _g = sandbox();
+        let id_a = "00000000000000a1";
+        let id_b = "00000000000000a2";
+        let id_c = "00000000000000a3";
+        for (id, at, title, lines) in [
+            (
+                id_a,
+                100,
+                "Weekly sync",
+                vec!["Opening.", "We moved the Budget review to May."],
+            ),
+            (id_b, 300, "Budget planning", vec!["Nothing relevant."]),
+            (id_c, 200, "Other", vec!["Nothing relevant."]),
+        ] {
+            begin(&header(id, at)).unwrap();
+            for (i, line) in lines.iter().enumerate() {
+                append(id, &seg(ME, i as u64 * 1_000, line)).unwrap();
+            }
+            finish(id, at + 10, false, true, &HashMap::new(), &Call::none()).unwrap();
+            rename(id, title).unwrap();
+        }
+        assert_eq!(list().len(), 3);
+        let rows = search("budget");
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [id_b, id_a],
+            "newest first, the third note is left out"
+        );
+        assert_eq!(rows[0].snippet, None, "a title match has no snippet");
+        assert!(rows[1]
+            .snippet
+            .as_deref()
+            .unwrap()
+            .contains("Budget review"));
+        let json = serde_json::to_value(&rows[0]).unwrap();
+        assert!(json.get("snippet").is_none(), "absent, not null");
+        assert!(search("zzz").is_empty());
+    }
+
+    #[test]
+    fn a_snippet_is_one_short_line_around_the_first_match() {
+        assert_eq!(
+            snippet("Hello there", "there").as_deref(),
+            Some("Hello there")
+        );
+        assert_eq!(snippet("Hello there", "bye"), None);
+        let long = format!("{} needle {}", "a ".repeat(100), "b ".repeat(100));
+        let s = snippet(&long, "needle").unwrap();
+        assert!(s.starts_with("...") && s.ends_with("..."), "{s}");
+        assert!(s.contains("needle"));
+        assert!(
+            s.chars().count() <= SNIPPET_CHARS + 6,
+            "{}",
+            s.chars().count()
+        );
+        let near_start = snippet("Budget review\nnext line", "budget").unwrap();
+        assert_eq!(near_start, "Budget review next line");
+        assert!(!snippet("line one\nneedle two", "needle")
+            .unwrap()
+            .contains('\n'));
+        assert_eq!(snippet("ÄÖÜ straße", "äö").as_deref(), Some("ÄÖÜ straße"));
+        // "İ" lowercases to two characters, so positions shift; the match is still found.
+        assert!(snippet("İstanbul trip", "trip").unwrap().contains("trip"));
     }
 }
