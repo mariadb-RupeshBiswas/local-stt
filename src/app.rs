@@ -121,6 +121,8 @@ impl Shared {
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> Config {
         let mut guard = lock(&self.config);
         f(&mut guard);
+        // Every writer, the UI included, gets the words lists held to their limits.
+        config::clean_word_lists(&mut guard);
         let _ = config::save(&paths::config_path(), &guard);
         guard.clone()
     }
@@ -1325,11 +1327,12 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64) {
         .unwrap_or("-")
         .to_string();
     let result = result.map(|t| {
-        if cfg.smart_format {
+        let tidied = if cfg.smart_format {
             crate::format::tidy_for(&t, english_output(&cfg))
         } else {
             t
-        }
+        };
+        crate::format::apply_replacements(&tidied, &cfg.word_replacements)
     });
     let text = match result {
         // A transcript of only fillers or punctuation is nothing to paste.

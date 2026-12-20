@@ -1,4 +1,6 @@
-//! Local clean-up of a transcript before it is pasted: spoken list markers, fillers, spacing.
+//! Local clean-up of a transcript before it is pasted: spoken list markers, fillers, spacing, the user's words list.
+
+use crate::config::WordReplacement;
 
 const FILLERS: &[&str] = &["uh", "uhh", "um", "umm", "uhm", "er", "erm", "hmm"];
 
@@ -446,6 +448,152 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
+// ---------- the words list ----------
+
+struct Rule<'a> {
+    parts: Vec<Vec<char>>,
+    first: char,
+    last: char,
+    to: &'a str,
+}
+
+fn same_char(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
+// The heard words match across any run of whitespace, so "open  ai" finds "open ai" and "open\nai".
+fn match_at(text: &[char], at: usize, parts: &[Vec<char>]) -> Option<usize> {
+    let mut i = at;
+    for (n, part) in parts.iter().enumerate() {
+        if n > 0 {
+            let gap = i;
+            while text.get(i).is_some_and(|c| c.is_whitespace()) {
+                i += 1;
+            }
+            if i == gap {
+                return None;
+            }
+        }
+        for &want in part {
+            if !text.get(i).is_some_and(|&c| same_char(c, want)) {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    Some(i)
+}
+
+fn starts_clean(text: &[char], at: usize, first: char) -> bool {
+    !first.is_alphanumeric() || at == 0 || !text[at - 1].is_alphanumeric()
+}
+
+fn ends_clean(text: &[char], end: usize, last: char) -> bool {
+    if !last.is_alphanumeric() {
+        return true;
+    }
+    match text.get(end) {
+        None => true,
+        Some(c) if c.is_alphanumeric() => false,
+        // "ai's" keeps its name; "ai'll" is another word.
+        Some('\'') => match text.get(end + 1) {
+            Some(&c) if c.is_alphanumeric() => {
+                c.eq_ignore_ascii_case(&'s')
+                    && !text.get(end + 2).is_some_and(|c| c.is_alphanumeric())
+            }
+            _ => true,
+        },
+        Some(_) => true,
+    }
+}
+
+/// Swaps heard words for what the user wants written: case-insensitive, whole words only.
+/// One pass over the text, so a replacement is never matched again; the longest heard text wins.
+pub fn apply_replacements(text: &str, rules: &[WordReplacement]) -> String {
+    let mut compiled: Vec<Rule> = Vec::new();
+    for rule in rules {
+        let parts: Vec<Vec<char>> = rule
+            .from
+            .split_whitespace()
+            .map(|w| w.chars().collect())
+            .collect();
+        let first = parts.first().and_then(|p| p.first()).copied();
+        let last = parts.last().and_then(|p| p.last()).copied();
+        if let (Some(first), Some(last)) = (first, last) {
+            compiled.push(Rule {
+                parts,
+                first,
+                last,
+                to: &rule.to,
+            });
+        }
+    }
+    if compiled.is_empty() {
+        return text.to_string();
+    }
+    let length = |r: &Rule| r.parts.iter().map(|p| p.len() + 1).sum::<usize>();
+    compiled.sort_by_key(|r| std::cmp::Reverse(length(r)));
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut deleted = false;
+    let mut i = 0;
+    'scan: while i < chars.len() {
+        for rule in &compiled {
+            if !starts_clean(&chars, i, rule.first) {
+                continue;
+            }
+            let Some(end) = match_at(&chars, i, &rule.parts) else {
+                continue;
+            };
+            if ends_clean(&chars, end, rule.last) {
+                out.push_str(rule.to);
+                deleted |= rule.to.is_empty();
+                i = end;
+                continue 'scan;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    // A rule that writes nothing leaves a double space or a space before a comma.
+    if deleted {
+        return fix_spacing(&out).trim().to_string();
+    }
+    out
+}
+
+// Whisper keeps at most 224 tokens of prompt; a name is often two or three, so stay well under by words.
+const MAX_PROMPT_WORDS: usize = 112;
+
+/// The words list as Whisper's spelling hint: entries in order, as many as fit.
+pub fn vocabulary_prompt(vocabulary: &[String]) -> Option<String> {
+    let mut used = 0;
+    let mut kept: Vec<&str> = Vec::new();
+    for entry in vocabulary {
+        let count = entry.split_whitespace().count();
+        if count == 0 || used + count > MAX_PROMPT_WORDS {
+            continue;
+        }
+        used += count;
+        kept.push(entry.trim());
+    }
+    (!kept.is_empty()).then(|| kept.join(", "))
+}
+
+fn plain_words(text: &str) -> Vec<String> {
+    words(text)
+        .iter()
+        .map(|w| text[w.start..w.end].to_lowercase())
+        .collect()
+}
+
+/// True when the transcript is only a run of two or more words copied from the prompt, which Whisper does on near-silence.
+pub fn echoes_prompt(transcript: &str, prompt: &str) -> bool {
+    let heard = plain_words(transcript);
+    let sent = plain_words(prompt);
+    heard.len() >= 2 && sent.windows(heard.len()).any(|w| w == heard.as_slice())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,5 +848,169 @@ mod tests {
         assert_eq!(tidy(""), "");
         assert_eq!(tidy("  hello world  "), "hello world");
         assert_eq!(tidy("iPhone works"), "iPhone works");
+    }
+
+    fn rule(from: &str, to: &str) -> WordReplacement {
+        WordReplacement {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    #[test]
+    fn replacement_ignores_case_and_keeps_the_text_around_it() {
+        let rules = [rule("open ai", "OpenAI")];
+        assert_eq!(
+            apply_replacements("I use OPEN ai every day.", &rules),
+            "I use OpenAI every day."
+        );
+        assert_eq!(apply_replacements("Open Ai", &rules), "OpenAI");
+    }
+
+    #[test]
+    fn replacement_needs_whole_words() {
+        let rules = [rule("ai", "AI"), rule("cat", "dog")];
+        assert_eq!(
+            apply_replacements("again said ai, concatenate cats", &rules),
+            "again said AI, concatenate cats"
+        );
+        assert_eq!(apply_replacements("a cat sat", &rules), "a dog sat");
+    }
+
+    #[test]
+    fn replacement_works_next_to_punctuation() {
+        let rules = [rule("open ai", "OpenAI")];
+        assert_eq!(apply_replacements("open ai.", &rules), "OpenAI.");
+        assert_eq!(
+            apply_replacements("(open ai), and", &rules),
+            "(OpenAI), and"
+        );
+        assert_eq!(apply_replacements("\"open ai\"!", &rules), "\"OpenAI\"!");
+        assert_eq!(
+            apply_replacements("is it open ai?", &rules),
+            "is it OpenAI?"
+        );
+    }
+
+    #[test]
+    fn a_possessive_keeps_its_name_but_another_contraction_does_not() {
+        let rules = [rule("open ai", "OpenAI")];
+        assert_eq!(
+            apply_replacements("open ai's model", &rules),
+            "OpenAI's model"
+        );
+        assert_eq!(
+            apply_replacements("open ai'll ship", &rules),
+            "open ai'll ship"
+        );
+    }
+
+    #[test]
+    fn multi_word_rules_match_across_any_whitespace() {
+        let rules = [rule("open   ai", "OpenAI")];
+        assert_eq!(apply_replacements("open ai", &rules), "OpenAI");
+        assert_eq!(apply_replacements("open\nai", &rules), "OpenAI");
+        assert_eq!(apply_replacements("openai", &rules), "openai");
+    }
+
+    #[test]
+    fn the_longest_heard_text_wins_and_a_replacement_is_not_matched_again() {
+        let rules = [rule("open ai", "OpenAI"), rule("open ai chat", "ChatGPT")];
+        assert_eq!(apply_replacements("open ai chat", &rules), "ChatGPT");
+        let chain = [rule("a", "b"), rule("b", "c")];
+        assert_eq!(apply_replacements("a b", &chain), "b c");
+    }
+
+    #[test]
+    fn a_snippet_expands_and_non_ascii_case_folds() {
+        let mail = [rule("my email", "me@example.com")];
+        assert_eq!(
+            apply_replacements("send it to my email.", &mail),
+            "send it to me@example.com."
+        );
+        let cafe = [rule("caf\u{e9}", "Caf\u{e9}")];
+        assert_eq!(
+            apply_replacements("CAF\u{c9} au lait", &cafe),
+            "Caf\u{e9} au lait"
+        );
+        let plus = [rule("c++", "C++")];
+        assert_eq!(
+            apply_replacements("I like c++ a lot", &plus),
+            "I like C++ a lot"
+        );
+    }
+
+    #[test]
+    fn a_rule_that_writes_nothing_removes_the_words_and_their_gap() {
+        let rules = [rule("you know", "")];
+        assert_eq!(
+            apply_replacements("it is, you know, fine", &rules),
+            "it is, fine"
+        );
+        assert_eq!(apply_replacements("you know it", &rules), "it");
+    }
+
+    #[test]
+    fn no_rules_or_blank_rules_change_nothing() {
+        assert_eq!(apply_replacements("keep  this", &[]), "keep  this");
+        assert_eq!(
+            apply_replacements("keep this", &[rule("  ", "x")]),
+            "keep this"
+        );
+    }
+
+    #[test]
+    fn replacements_run_after_the_tidy_step() {
+        let tidied = tidy("Um, open ai is great.");
+        assert_eq!(
+            apply_replacements(&tidied, &[rule("open ai", "OpenAI")]),
+            "OpenAI is great."
+        );
+    }
+
+    #[test]
+    fn the_prompt_lists_entries_in_order_and_is_none_when_empty() {
+        assert_eq!(vocabulary_prompt(&[]), None);
+        assert_eq!(vocabulary_prompt(&[" ".to_string()]), None);
+        let words = ["Kubernetes".to_string(), " Priya Patel ".to_string()];
+        assert_eq!(
+            vocabulary_prompt(&words).as_deref(),
+            Some("Kubernetes, Priya Patel")
+        );
+    }
+
+    #[test]
+    fn the_prompt_stays_within_its_word_budget() {
+        let many: Vec<String> = (0..200).map(|i| format!("term{i}")).collect();
+        let prompt = vocabulary_prompt(&many).unwrap();
+        assert_eq!(prompt.split(", ").count(), MAX_PROMPT_WORDS);
+        assert!(prompt.starts_with("term0, term1,"));
+        let big = vec!["w ".repeat(MAX_PROMPT_WORDS), "small".to_string()];
+        assert_eq!(vocabulary_prompt(&big).as_deref(), Some(big[0].trim()));
+        let too_big = vec!["w ".repeat(MAX_PROMPT_WORDS + 1), "small".to_string()];
+        assert_eq!(vocabulary_prompt(&too_big).as_deref(), Some("small"));
+    }
+
+    #[test]
+    fn a_transcript_that_only_repeats_the_prompt_is_an_echo() {
+        let prompt = "Kubernetes, Priya Patel, Orchid";
+        assert!(echoes_prompt("Kubernetes, Priya Patel, Orchid.", prompt));
+        assert!(echoes_prompt("priya patel", prompt));
+        assert!(echoes_prompt("Kubernetes Priya", prompt));
+    }
+
+    #[test]
+    fn real_speech_and_single_words_are_not_an_echo() {
+        let prompt = "Kubernetes, Priya Patel, Orchid";
+        assert!(
+            !echoes_prompt("Kubernetes", prompt),
+            "one name may be the whole dictation"
+        );
+        assert!(!echoes_prompt("Ask Priya Patel about Kubernetes.", prompt));
+        assert!(
+            !echoes_prompt("Orchid Kubernetes", prompt),
+            "out of order is not the prompt"
+        );
+        assert!(!echoes_prompt("", prompt));
     }
 }
