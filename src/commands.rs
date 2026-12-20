@@ -705,6 +705,71 @@ pub fn copy_text(text: String) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // Every command name a script passes to invoke().
+    fn invoked(script: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for part in script.split("invoke(\"").skip(1) {
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .collect();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn every_command_the_ui_calls_is_registered_listed_and_granted() {
+        let handler = include_str!("app.rs");
+        let build = include_str!("../build.rs");
+        // Each window's script is checked against that window's own grants.
+        let windows = [
+            (
+                "main",
+                include_str!("../ui/main.js"),
+                include_str!("../capabilities/main.json"),
+            ),
+            (
+                "overlay",
+                include_str!("../ui/overlay.js"),
+                include_str!("../capabilities/overlay.json"),
+            ),
+            (
+                "live",
+                include_str!("../ui/live.js"),
+                include_str!("../capabilities/live.json"),
+            ),
+            (
+                "toast",
+                include_str!("../ui/toast.js"),
+                include_str!("../capabilities/toast.json"),
+            ),
+        ];
+        let mut total = 0;
+        for (window, script, caps) in windows {
+            for name in invoked(script) {
+                total += 1;
+                let registered = format!("crate::commands::{name},");
+                assert!(
+                    handler.contains(&registered),
+                    "{name} is not in generate_handler!"
+                );
+                assert!(
+                    build.contains(&format!("\"{name}\"")),
+                    "{name} is not listed in build.rs"
+                );
+                let grant = format!("allow-{}", name.replace('_', "-"));
+                assert!(
+                    caps.contains(&grant),
+                    "{name} is not granted to the {window} window"
+                );
+            }
+        }
+        assert!(total > 10, "the scan found only {total} commands");
+    }
+
     #[test]
     fn a_model_in_use_is_never_deleted() {
         let (s, m) = (ModelId::Small, ModelId::Medium);

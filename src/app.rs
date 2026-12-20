@@ -251,6 +251,8 @@ pub fn run() -> Result<(), String> {
             crate::commands::open_summary_model_page,
             crate::commands::delete_summary_model,
             crate::commands::summarize_note,
+            crate::commands::cancel_download,
+            crate::commands::cancel_summary,
             crate::commands::get_history,
             crate::commands::clear_history,
             crate::commands::delete_history,
