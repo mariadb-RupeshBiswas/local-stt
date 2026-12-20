@@ -1066,25 +1066,17 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                 }
             }
             if recorder.as_ref().is_some_and(Recorder::invalidated) {
-                // A dead stream yields silence; stop at once instead of transcribing it.
+                // A dead stream yields silence; stop at once, and keep only the speech heard before it died.
                 diag::log("recording stopped: the microphone stream was lost");
-                machine.on(Input::Cancel, now);
-                apply(
-                    &app,
-                    Action::CancelRecording,
-                    &mut recorder,
-                    &mut machine,
-                    now,
-                );
+                let action = match machine.on(Input::MicLost, now) {
+                    // A recorder outliving its recording phase must still be torn down.
+                    Action::None => Action::CancelRecording,
+                    action => action,
+                };
+                apply(&app, action, &mut recorder, &mut machine, now);
                 shared(&app)
                     .dictating
                     .store(recorder.is_some(), Ordering::SeqCst);
-                let cfg = shared(&app).config();
-                fail(
-                    &app,
-                    "Microphone disconnected. Recording stopped",
-                    cfg.sounds,
-                );
             }
             if let Some(since) = machine.recording_since() {
                 if now.saturating_sub(since) >= MAX_RECORDING_MS {
@@ -1205,12 +1197,13 @@ fn apply(
                 }
             }
         }
-        Action::StopAndTranscribe => {
+        action @ (Action::StopAndTranscribe | Action::SalvageRecording) => {
+            let lost = action == Action::SalvageRecording;
             let Some(r) = recorder.take() else {
                 machine.on(Input::TranscribeDone, now);
                 return;
             };
-            if cfg.sounds {
+            if cfg.sounds && !lost {
                 sound::play(sound::Cue::Stop);
             }
             let rec: Recording = r.stop();
@@ -1224,22 +1217,52 @@ fn apply(
                     "silent".into()
                 }
             ));
-            if rec.samples_16k.is_empty() || audio::is_silent(&rec.samples_16k, audio::SILENCE_RMS)
-            {
-                machine.on(Input::TranscribeDone, now);
-                if crate::meeting::mic_blocked() {
-                    diag::log("microphone blocked by Windows privacy settings");
+            let voiced = audio::voiced_ms(&rec.samples_16k, audio::SILENCE_RMS);
+            if lost {
+                if !crate::state::keep_after_loss(voiced) {
+                    diag::log(&format!(
+                        "microphone lost; {voiced} ms of speech is too little to keep"
+                    ));
+                    machine.on(Input::TranscribeDone, now);
                     fail(
                         app,
-                        "Microphone blocked in Windows privacy settings",
+                        "Microphone disconnected. Recording stopped",
                         cfg.sounds,
                     );
-                } else {
-                    fail(app, "No speech heard", cfg.sounds);
+                    return;
                 }
-                return;
+                diag::log(&format!(
+                    "microphone lost; transcribing the {voiced} ms of speech captured"
+                ));
+            } else {
+                let silent = rec.samples_16k.is_empty()
+                    || audio::is_silent(&rec.samples_16k, audio::SILENCE_RMS);
+                if silent || !audio::has_enough_voice(&rec.samples_16k, audio::SILENCE_RMS) {
+                    machine.on(Input::TranscribeDone, now);
+                    if silent && crate::meeting::mic_blocked() {
+                        diag::log("microphone blocked by Windows privacy settings");
+                        fail(
+                            app,
+                            "Microphone blocked in Windows privacy settings",
+                            cfg.sounds,
+                        );
+                    } else {
+                        if !silent {
+                            diag::log(&format!(
+                                "recording held {voiced} ms of speech, too brief to transcribe"
+                            ));
+                        }
+                        fail(app, "No speech heard", cfg.sounds);
+                    }
+                    return;
+                }
             }
-            show_overlay(app, "transcribing", "Transcribing", None);
+            let label = if lost {
+                "Microphone lost. Transcribing what was heard"
+            } else {
+                "Transcribing"
+            };
+            show_overlay(app, "transcribing", label, None);
             let job = Job::Transcribe {
                 pcm: rec.samples_16k,
                 opts: transcribe_opts(&cfg),
