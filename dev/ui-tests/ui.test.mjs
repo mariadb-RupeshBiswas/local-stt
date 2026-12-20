@@ -2580,10 +2580,10 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   check("removing the last pair saves an empty list and focuses Add Replacement", (await saves()).slice(-1)[0] === 'set_config:{"word_replacements":[]}' && (await focusKey(page)) === "add");
 
   const vocab = panel.getByRole("textbox", { name: "Vocabulary, one word or phrase per line" });
-  await vocab.fill("Kubernetes\n  Priya Shah  \n\nMariaDB");
+  await vocab.fill("Kubernetes\n  Priya Shah  \n\nPostgreSQL");
   await page.keyboard.press("Tab");
   await page.waitForTimeout(250);
-  check("Vocabulary saves one entry per non-empty line, trimmed", (await saves()).slice(-1)[0] === 'set_config:{"vocabulary":["Kubernetes","Priya Shah","MariaDB"]}' && (await vocab.inputValue()) === "Kubernetes\nPriya Shah\nMariaDB", await saves());
+  check("Vocabulary saves one entry per non-empty line, trimmed", (await saves()).slice(-1)[0] === 'set_config:{"vocabulary":["Kubernetes","Priya Shah","PostgreSQL"]}' && (await vocab.inputValue()) === "Kubernetes\nPriya Shah\nPostgreSQL", await saves());
   const before = (await saves()).length;
   await vocab.fill("x".repeat(101));
   await page.keyboard.press("Tab");
