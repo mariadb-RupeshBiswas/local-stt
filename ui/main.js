@@ -21,6 +21,9 @@
     hold: { field: "hotkey", name: "Push to talk" },
     toggle: { field: "toggle_hotkey", name: "Hands-free" }
   };
+  var HISTORY_SHOWN = 500; // how many dictations the newest list holds; Search reaches the rest
+  var WORDS_MAX = 200; // entries in each Words list, as the app keeps them
+  var WORD_CHARS = 100; // characters in each entry
   var TABS = [
     { value: "history", label: "History" },
     { value: "notes", label: "Notes" },
@@ -112,6 +115,46 @@
     if (typeof err === "string" && err) return err;
     if (err && typeof err.message === "string" && err.message) return err.message;
     return "Something went wrong.";
+  }
+
+  // the app's wording for a stop the user asked for; shown as a neutral note, never as an error
+  function isStopped(message) {
+    return typeof message === "string" && /^(Download|Summary) stopped\./.test(message);
+  }
+
+  function resultsText(count) {
+    return count === 0 ? "No results." : count === 1 ? "1 result." : count + " results.";
+  }
+
+  function debounce(fn, ms) {
+    var timer = 0;
+    function run() {
+      clearTimeout(timer);
+      timer = setTimeout(fn, ms);
+    }
+    run.cancel = function () { clearTimeout(timer); };
+    return run;
+  }
+
+  // the control a rebuild replaced, found again by its data-focus key
+  function findFocus(root, key) {
+    return Array.prototype.find.call(root.querySelectorAll("[data-focus]"), function (node) { return node.dataset.focus === key; }) || null;
+  }
+
+  // rebuilds root, then puts focus back on the control with the same key (or the first alternative that exists)
+  function keepFocus(root, rebuild, alternatives) {
+    var active = document.activeElement;
+    var key = active && root.contains(active) && active.dataset ? active.dataset.focus || "" : "";
+    rebuild();
+    if (!key) return;
+    var keys = [key].concat(alternatives ? alternatives(key) : []);
+    for (var i = 0; i < keys.length; i++) {
+      var back = findFocus(root, keys[i]);
+      if (back) {
+        back.focus();
+        return;
+      }
+    }
   }
 
   function mb(bytes) {
@@ -286,11 +329,17 @@
       history: [],
       historyLoaded: false,
       historyStale: false,
+      historyQuery: "", // the search the rows on screen answer, "" for the newest list
+      historyError: "",
+      historySeq: 0, // drops an older answer that arrives after a newer one
       search: "",
       notes: { supported: true, reason: null, active: null }, // from the app: can notes run here, and the one recording
       noteList: [],
       noteListLoaded: false,
       noteListStale: false,
+      noteQuery: "",
+      noteError: "",
+      noteSeq: 0,
       noteSearch: "",
       insights: null, // the get_insights view, or null before the first load
       insightsError: "",
@@ -299,6 +348,9 @@
       openStatus: "done", // recording, tidying or done
       progress: {},
       modelErrors: {},
+      modelNotes: {}, // a stopped download: a neutral line, not an error
+      stoppingDownload: false, // Cancel was pressed and the app has not confirmed yet
+      stoppingSummary: false,
       summaryModels: [], // summary model fits from the app
       summaryDownloading: null,
       summarizing: null, // the note id being summarized
@@ -507,14 +559,24 @@
       });
     }
 
+    // the app does the searching, over every saved dictation; a blank search is the newest list
     function loadHistory() {
       S.historyStale = false;
-      return Promise.resolve(invoke("get_history")).then(function (entries) {
+      var query = S.search.trim();
+      var seq = ++S.historySeq;
+      return Promise.resolve(invoke("get_history", { query: query === "" ? null : query })).then(function (entries) {
+        if (seq !== S.historySeq) return;
         S.history = Array.isArray(entries) ? entries : [];
+        S.historyQuery = query;
+        S.historyError = "";
         S.historyLoaded = true;
         renderHistoryList();
+        if (query !== "") announce(resultsText(S.history.length));
       }).catch(function (err) {
-        toast(errText(err));
+        if (seq !== S.historySeq) return;
+        S.historyError = errText(err);
+        S.historyLoaded = true;
+        renderHistoryList();
       });
     }
 
@@ -993,7 +1055,7 @@
     }
 
     function searchBox(placeholder, onChange) {
-      var input = h("input", { class: "search-input", type: "text", placeholder: placeholder, "aria-label": placeholder, autocomplete: "off", spellcheck: "false" });
+      var input = h("input", { class: "search-input", type: "text", placeholder: placeholder, "aria-label": placeholder, maxlength: "200", autocomplete: "off", spellcheck: "false" });
       var clearIt = h("button", { class: "icon-btn search-clear", type: "button", "aria-label": "Clear search", hidden: true, onclick: function () {
         input.value = "";
         changed();
@@ -1010,9 +1072,15 @@
     // ---------- History ----------
 
     var historyPanel = panels.history;
+    var searchHistoryLater = debounce(function () { loadHistory(); }, 200);
     var historySearch = searchBox("Search dictations", function (value) {
       S.search = value;
-      renderHistoryList();
+      if (value.trim() === "") {
+        searchHistoryLater.cancel();
+        loadHistory();
+      } else {
+        searchHistoryLater();
+      }
     });
     var searchInput = historySearch.input;
     var selectButton = h("button", { class: "btn", type: "button", text: "Select", onclick: function () { historyPick.set(!historyPick.on); } });
@@ -1120,18 +1188,28 @@
     }
 
     function renderHistoryList() {
+      keepFocus(historyList, paintHistoryList);
+    }
+
+    function paintHistoryList() {
       clear(historyList);
-      var needle = S.search.trim().toLowerCase();
-      var entries = S.history.filter(function (e) {
-        return needle === "" || String(e.text || "").toLowerCase().indexOf(needle) !== -1;
-      });
-      clearButton.disabled = S.history.length === 0;
-      selectButton.disabled = S.history.length === 0 && !historyPick.on;
+      var searching = S.historyQuery !== "";
+      var entries = S.historyError ? [] : S.history;
+      clearButton.disabled = entries.length === 0 && !searching;
+      selectButton.disabled = entries.length === 0 && !historyPick.on;
       historyPick.show(entries.map(entryId));
 
       if (!S.historyLoaded) return;
 
-      if (S.history.length === 0) {
+      if (S.historyError) {
+        historyList.appendChild(emptyState("Couldn't load", S.historyError,
+          h("button", { class: "btn", type: "button", text: "Try Again", "data-focus": "retry-history", onclick: function () {
+            loadHistory().then(function () { if (!S.historyError) searchInput.focus(); });
+          } })));
+        return;
+      }
+
+      if (entries.length === 0 && !searching) {
         if (S.config && S.config.save_history === false) {
           historyList.appendChild(emptyState("History is off", "Turn on Save history in Settings to keep your dictations here.",
             h("button", { class: "btn", type: "button", text: "Open Settings", onclick: function () { showTab("settings"); } })));
@@ -1153,6 +1231,9 @@
       }
 
       var rows = dayGroups(historyList, entries, function (e) { return e.ts_ms; }, entryId, historyPick, historyRow);
+      if (!searching && entries.length >= HISTORY_SHOWN) {
+        historyList.appendChild(h("p", { class: "footnote history-cap", text: "Showing the newest " + HISTORY_SHOWN + ". Search finds older ones." }));
+      }
 
       // reveal "Show More" only where the clamp actually hides text
       requestAnimationFrame(function () {
@@ -1169,9 +1250,15 @@
 
     var CONSENT_LINE = "Heads up: I'm taking notes of this call with a transcription app that runs only on my computer. Tell me if you'd rather I didn't.";
     var notesPanel = panels.notes;
+    var searchNotesLater = debounce(function () { loadNotes(); }, 200);
     var notesSearch = searchBox("Search notes", function (value) {
       S.noteSearch = value;
-      renderNotesList();
+      if (value.trim() === "") {
+        searchNotesLater.cancel();
+        loadNotes();
+      } else {
+        searchNotesLater();
+      }
     });
     var newNoteButton = h("button", { class: "btn btn-action", type: "button", text: "New Note", onclick: function () { newNote(); } });
     var notesSelectButton = h("button", { class: "btn", type: "button", text: "Select", onclick: function () { notesPick.set(!notesPick.on); } });
@@ -1232,27 +1319,41 @@
       return !!(S.notes.active && S.notes.active.id === id);
     }
 
+    // a search matches titles and the whole transcript, and a row may carry a snippet of the match
     function loadNotes() {
       S.noteListStale = false;
-      return Promise.resolve(invoke("list_notes")).then(function (rows) {
+      var query = S.noteSearch.trim();
+      var seq = ++S.noteSeq;
+      return Promise.resolve(invoke("list_notes", { query: query === "" ? null : query })).then(function (rows) {
+        if (seq !== S.noteSeq) return;
         S.noteList = Array.isArray(rows) ? rows : [];
+        S.noteQuery = query;
+        S.noteError = "";
         S.noteListLoaded = true;
         renderNotesList();
-      }).catch(function (err) { toast(errText(err)); });
+        if (query !== "") announce(resultsText(S.noteList.length));
+      }).catch(function (err) {
+        if (seq !== S.noteSeq) return;
+        S.noteError = errText(err);
+        S.noteListLoaded = true;
+        renderNotesList();
+      });
     }
 
     function noteRow(n) {
       var recording = isRecording(n.id) || n.status === "recording";
       var title = noteTitle(n);
       var box = notesPick.rowBox(n.id, "Select note: " + title);
-      var open = h("button", { class: "nrow-open", type: "button", "aria-label": "Open " + title, onclick: function () { openNote(n.id); } },
+      var snippet = typeof n.snippet === "string" && n.snippet !== "" ? n.snippet : "";
+      var open = h("button", { class: "nrow-open", type: "button", "data-focus": "note-" + n.id, "aria-label": "Open " + title, onclick: function () { openNote(n.id); } },
         h("div", { class: "nrow-title", text: title }),
+        snippet ? h("div", { class: "nrow-snippet", text: snippet }) : null,
         h("div", { class: "hrow-meta" },
           n.title ? h("span", { text: noteTime(n.startedMs) }) : null, // an untitled note already has the time in its title
           n.title ? h("span", { class: "dot-sep", "aria-hidden": "true" }) : null,
           recording ? h("span", { class: "tag tag-red", text: "Recording" }) : h("span", { text: noteLength(n.startedMs, n.endedMs) })
         ),
-        n.firstLine ? h("div", { class: "nrow-first", text: n.firstLine }) : null
+        n.firstLine && !snippet ? h("div", { class: "nrow-first", text: n.firstLine }) : null
       );
       var row = h("div", { class: "nrow" }, box, open, notesPick.on ? null : h("span", { class: "nrow-chevron", "aria-hidden": "true" }, icon("chevron")));
       notesPick.attach(row, n.id, box);
@@ -1261,20 +1362,29 @@
     }
 
     function renderNotesList() {
+      keepFocus(notesList, paintNotesList);
+    }
+
+    function paintNotesList() {
       clear(notesList);
       var gate = S.notes.supported === false ? (S.notes.reason || "Notes are not available on this computer.") : "";
       notesGate.textContent = gate;
       notesGate.hidden = gate === "";
       newNoteButton.disabled = gate !== "";
       newNoteButton.textContent = S.notes.active ? "Open Recording" : "New Note";
-      var needle = S.noteSearch.trim().toLowerCase();
-      var rows = S.noteList.filter(function (n) {
-        return needle === "" || (noteTitle(n) + " " + (n.firstLine || "")).toLowerCase().indexOf(needle) !== -1;
-      });
-      notesSelectButton.disabled = S.noteList.length === 0 && !notesPick.on;
+      var searching = S.noteQuery !== "";
+      var rows = S.noteError ? [] : S.noteList;
+      notesSelectButton.disabled = rows.length === 0 && !notesPick.on;
       notesPick.show(rows.map(function (n) { return n.id; }));
       if (!S.noteListLoaded) return;
-      if (S.noteList.length === 0) {
+      if (S.noteError) {
+        notesList.appendChild(emptyState("Couldn't load", S.noteError,
+          h("button", { class: "btn", type: "button", text: "Try Again", "data-focus": "retry-notes", onclick: function () {
+            loadNotes().then(function () { if (!S.noteError) notesSearch.input.focus(); });
+          } })));
+        return;
+      }
+      if (rows.length === 0 && !searching) {
         notesList.appendChild(emptyState("No notes yet", "Click New Note when a call starts. local-stt records your microphone as Me and the call as Others, and writes it all down on this computer."));
         return;
       }
@@ -1285,12 +1395,16 @@
       dayGroups(notesList, rows, function (n) { return n.startedMs; }, function (n) { return n.id; }, notesPick, noteRow);
     }
 
+    // Back or a delete lands on the note's row when it is still listed, else on the search box
     function showNotesList() {
+      var id = S.openNote ? S.openNote.id : "";
       S.openNote = null;
       clearInterval(noteTimer);
       noteView.hidden = true;
       notesListView.hidden = false;
       renderNotesList();
+      var row = id ? findFocus(notesList, "note-" + id) : null;
+      (row || notesSearch.input).focus();
     }
 
     function openNote(id) {
@@ -1602,6 +1716,7 @@
           Promise.resolve(invoke("clear_history")).then(function () {
             S.history = [];
             renderHistoryList();
+            searchInput.focus(); // Clear History is off now
           }).catch(function (err) { toast("Couldn't clear history: " + errText(err)); });
         }
       });
@@ -1670,6 +1785,7 @@
         class: "btn btn-action",
         type: "button",
         text: label,
+        "data-focus": "act-" + fit.id,
         "aria-label": (fit.downloaded ? "Use " : "Download ") + dash(fit.label) + (fit.downloaded || !size ? "" : ", " + size),
         onclick: function () { requestModel(fit); }
       });
@@ -1683,11 +1799,12 @@
         class: "btn btn-quiet",
         type: "button",
         text: "View on Hugging Face",
+        "data-focus": "page-" + fit.id,
         "aria-label": "View " + dash(fit.label) + " on Hugging Face",
         onclick: function () { ops.page(fit); }
       });
       var del = fit.downloaded && !inUse
-        ? h("button", { class: "btn btn-danger btn-icon", type: "button", "aria-label": "Delete " + dash(fit.label), onclick: function () { ops.del(fit); } }, icon("trash"), h("span", { text: "Delete" }))
+        ? h("button", { class: "btn btn-danger btn-icon", type: "button", "data-focus": "del-" + fit.id, "aria-label": "Delete " + dash(fit.label), onclick: function () { ops.del(fit); } }, icon("trash"), h("span", { text: "Delete" }))
         : null;
       return h("div", { class: "mrow-meta" },
         h("span", { class: "mrow-sum" }, "SHA-256 ", h("span", { class: "mrow-hash", text: hash })),
@@ -1710,17 +1827,11 @@
       );
 
       var detail = null;
-      if (progress) {
-        var track = h("div", { class: "track", role: "progressbar", "aria-label": "Download progress", "aria-valuemin": "0", "aria-valuemax": "100" }, h("i"));
-        var line = h("div", { class: "progress-text" });
-        progressRefs[fit.id] = { track: track, bar: track.firstChild, text: line };
-        paintProgress(fit.id);
-        detail = h("div", { class: "progress" }, track, line);
-      } else {
-        delete progressRefs[fit.id];
-      }
+      if (progress) detail = progressBlock(fit, progressRefs);
+      else delete progressRefs[fit.id];
 
       var error = S.modelErrors[fit.id] ? h("div", { class: "model-error", role: "alert", text: S.modelErrors[fit.id] }) : null;
+      var stopped = S.modelNotes[fit.id] ? h("div", { class: "model-note", text: S.modelNotes[fit.id] }) : null;
       var why = disabled && reasons.length
         ? h("ul", { class: "reasons" }, reasons.map(function (r) { return h("li", {}, icon("info"), h("span", { text: r })); }))
         : null;
@@ -1737,11 +1848,65 @@
           ),
           modelAction(fit, active, !!progress, loading)
         ),
-        modelMeta(fit, inUse), why, detail, error
+        modelMeta(fit, inUse), why, detail, error, stopped
       );
     }
 
+    // the bar with a quiet Cancel beside it; one cancel stops every running download
+    function progressBlock(fit, refs) {
+      var track = h("div", { class: "track", role: "progressbar", "aria-label": "Download progress", "aria-valuemin": "0", "aria-valuemax": "100" }, h("i"));
+      var line = h("div", { class: "progress-text" });
+      refs[fit.id] = { track: track, bar: track.firstChild, text: line };
+      paintProgress(fit.id);
+      return h("div", { class: "progress" }, h("div", { class: "progress-bar-row" }, track, stopButton("cancel-" + fit.id, "Cancel download of " + dash(fit.label))), line);
+    }
+
+    function stopButton(key, label) {
+      return h("button", { class: "btn btn-quiet stop-dl", type: "button", "data-focus": key, "aria-label": label,
+        "aria-disabled": S.stoppingDownload ? "true" : null, text: S.stoppingDownload ? "Stopping..." : "Cancel", onclick: stopDownloads });
+    }
+
+    // every Cancel on screen follows the one flag, so a repaint never rebuilds a focused button
+    function paintStops() {
+      root.querySelectorAll(".stop-dl").forEach(function (node) {
+        node.textContent = S.stoppingDownload ? "Stopping..." : "Cancel";
+        if (S.stoppingDownload) node.setAttribute("aria-disabled", "true");
+        else node.removeAttribute("aria-disabled");
+      });
+    }
+
+    // the stopped event ends the flag; with nothing left running there is no event to wait for
+    function settleStops() {
+      if (!S.stoppingDownload || Object.keys(S.progress).length > 0) return;
+      S.stoppingDownload = false;
+      paintStops();
+    }
+
+    function stopDownloads() {
+      if (S.stoppingDownload) return;
+      S.stoppingDownload = true;
+      paintStops();
+      Promise.resolve(invoke("cancel_download")).then(settleStops).catch(function (err) {
+        S.stoppingDownload = false;
+        paintStops();
+        toast("Couldn't stop the download: " + errText(err));
+      });
+    }
+
+    function modelFocusAlternatives(key) {
+      var at = key.indexOf("-");
+      var id = key.slice(at + 1);
+      var kind = key.slice(0, at);
+      if (kind === "act") return ["cancel-" + id];
+      if (kind === "cancel" || kind === "del") return ["act-" + id];
+      return [];
+    }
+
     function renderModels() {
+      keepFocus(modelPanel, paintModels, modelFocusAlternatives);
+    }
+
+    function paintModels() {
       clear(modelPanel);
       progressRefs = {};
       if (!S.loaded) return;
@@ -1812,6 +1977,7 @@
     function chooseModel(fit) {
       if (!fit.supported || S.progress[fit.id] || S.loadingModel === fit.id || S.activeModel === fit.id) return;
       delete S.modelErrors[fit.id];
+      delete S.modelNotes[fit.id];
       if (fit.downloaded) S.loadingModel = fit.id;
       else S.progress[fit.id] = { downloaded: null, total: null };
       renderModels();
@@ -1856,26 +2022,20 @@
       else if (!disabled) {
         var size = sizeText(fit);
         action = h("button", {
-          class: "btn btn-action", type: "button",
+          class: "btn btn-action", type: "button", "data-focus": "act-" + fit.id,
           text: fit.downloaded ? "Use" : size ? "Download " + size : "Download",
           "aria-label": (fit.downloaded ? "Use " : "Download ") + dash(fit.label) + (fit.downloaded || !size ? "" : ", " + size),
           onclick: function () { requestSummaryModel(fit); }
         });
       }
-      var detail = null;
-      if (progress) {
-        var track = h("div", { class: "track", role: "progressbar", "aria-label": "Download progress", "aria-valuemin": "0", "aria-valuemax": "100" }, h("i"));
-        var line = h("div", { class: "progress-text" });
-        summaryRefs[fit.id] = { track: track, bar: track.firstChild, text: line };
-        paintProgress(fit.id);
-        detail = h("div", { class: "progress" }, track, line);
-      }
+      var detail = progress ? progressBlock(fit, summaryRefs) : null;
       var notes = reasons.slice();
       if (fit.hint) notes.push(fit.hint);
       var why = notes.length
         ? h("ul", { class: "reasons" }, notes.map(function (r) { return h("li", {}, icon("info"), h("span", { text: r })); }))
         : null;
       var error = S.modelErrors[fit.id] ? h("div", { class: "model-error", role: "alert", text: S.modelErrors[fit.id] }) : null;
+      var stopped = S.modelNotes[fit.id] ? h("div", { class: "model-note", text: S.modelNotes[fit.id] }) : null;
       return h("div", { class: "mrow" + (disabled ? " is-disabled" : "") + (inUse ? " is-active" : ""), role: "listitem" },
         h("div", { class: "mrow-head" },
           h("div", { class: "mrow-title" },
@@ -1886,7 +2046,7 @@
           action
         ),
         h("p", { class: "mrow-about", text: dash(fit.maker) + ". " + dash(fit.about) }),
-        modelMeta(fit, busy, { page: openSummaryModelPage, del: askDeleteSummaryModel }), why, detail, error
+        modelMeta(fit, busy, { page: openSummaryModelPage, del: askDeleteSummaryModel }), why, detail, error, stopped
       );
     }
 
@@ -1910,6 +2070,7 @@
           });
         }
       });
+      sw.el.dataset.focus = "summaries";
       modelPanel.appendChild(card([settingRow("Summaries", function () {
         return summariesOn()
           ? "Shows Summarize on finished notes. A summary runs only when you click it."
@@ -1944,6 +2105,7 @@
     function chooseSummaryModel(fit) {
       if (!fit.supported || S.progress[fit.id]) return;
       delete S.modelErrors[fit.id];
+      delete S.modelNotes[fit.id];
       if (!fit.downloaded) S.progress[fit.id] = { downloaded: null, total: null };
       renderModels();
       Promise.resolve(invoke("choose_summary_model", { id: fit.id })).then(function () {
@@ -2006,7 +2168,9 @@
         var part = step && typeof step.total === "number" && step.total > 0
           ? "Summarizing: step " + Math.min(step.done + 1, step.total) + " of " + step.total + "..."
           : "Summarizing...";
-        box.appendChild(h("p", { class: "sum-busy", role: "status", text: part }));
+        var stop = h("button", { class: "btn btn-quiet", type: "button", "data-focus": "stop-summary", "aria-disabled": S.stoppingSummary ? "true" : null,
+          text: S.stoppingSummary ? "Stopping..." : "Stop", onclick: function () { stopSummary(stop); } });
+        box.appendChild(h("div", { class: "sum-busy-row" }, h("p", { class: "sum-busy", role: "status", text: part }), stop));
         box.appendChild(h("p", { class: "footnote", text: "This runs on this computer and can take a few minutes for a long call." }));
         return box;
       }
@@ -2055,11 +2219,30 @@
       return box;
     }
 
+    // the app ends the summary with the usual event, whose "stopped" wording is a quiet end
+    function stopSummary(button) {
+      if (S.stoppingSummary || !S.summarizing) return;
+      S.stoppingSummary = true;
+      button.textContent = "Stopping...";
+      button.setAttribute("aria-disabled", "true");
+      Promise.resolve(invoke("cancel_summary")).then(function () {
+        if (!S.summarizing) S.stoppingSummary = false;
+      }).catch(function (err) {
+        S.stoppingSummary = false;
+        button.textContent = "Stop";
+        button.removeAttribute("aria-disabled");
+        toast("Couldn't stop the summary: " + errText(err));
+      });
+    }
+
     function summarize(id) {
       if (S.summarizing) return;
       S.summarizing = id;
       S.summaryStep = null;
+      S.stoppingSummary = false;
       renderNoteView();
+      var stop = findFocus(noteView, "stop-summary");
+      if (stop) stop.focus(); // Summarize turned into Stop in place
       Promise.resolve(invoke("summarize_note", { id: id })).catch(function (err) {
         S.summarizing = null;
         toast("Couldn't summarize: " + errText(err));
@@ -2623,6 +2806,122 @@
       return capsule;
     }
 
+    // ----- Words: "heard" to "write" pairs and a vocabulary list, both kept by the app -----
+
+    function savedPairs() {
+      var rows = cfg().word_replacements;
+      return Array.isArray(rows) ? rows.map(function (r) { return { from: String(r && r.from || ""), to: String(r && r.to || "") }; }) : [];
+    }
+
+    // a pair is saved once both sides are filled, so a half-typed row never rewrites what you say
+    function pairsToSave(rows) {
+      return rows.filter(function (r) { return r.from.trim() !== "" && r.to.trim() !== ""; }).map(function (r) { return { from: r.from.trim(), to: r.to.trim() }; });
+    }
+
+    function replacementsControl() {
+      var draft = savedPairs();
+      var list = h("ul", { class: "pairs", "aria-label": "Replacements" });
+      var add = h("button", { class: "btn", type: "button", text: "Add Replacement", "data-focus": "add", onclick: function () {
+        draft.push({ from: "", to: "" });
+        build("from-" + (draft.length - 1));
+      } });
+      var full = h("span", { class: "words-full", hidden: true, text: "That is the most you can keep (" + WORDS_MAX + ")." });
+      var wrap = h("div", { class: "words-edit" }, list, h("div", { class: "words-foot" }, add, full));
+
+      function unsaved() {
+        return JSON.stringify(pairsToSave(draft)) !== JSON.stringify(pairsToSave(savedPairs()));
+      }
+
+      function save() {
+        patchConfig({ word_replacements: pairsToSave(draft) });
+      }
+
+      function field(i, key, placeholder, label) {
+        var input = h("input", { class: "ob-input pair-input", type: "text", maxlength: String(WORD_CHARS), placeholder: placeholder, autocomplete: "off", spellcheck: "false",
+          "aria-label": label + ", replacement " + (i + 1), "data-focus": key + "-" + i, value: draft[i][key] });
+        input.addEventListener("change", function () {
+          var value = input.value.trim();
+          input.value = value;
+          draft[i][key] = value;
+          if (unsaved()) save();
+        });
+        input.addEventListener("keydown", function (event) { if (event.key === "Enter") input.blur(); });
+        return input;
+      }
+
+      function build(focusKey) {
+        clear(list);
+        draft.forEach(function (row, i) {
+          var remove = h("button", { class: "icon-btn", type: "button", "data-focus": "rm-" + i,
+            "aria-label": "Remove replacement " + (i + 1) + (row.from ? ": " + row.from : ""), onclick: function () {
+              draft.splice(i, 1);
+              build(draft.length ? "rm-" + Math.min(i, draft.length - 1) : "add");
+              if (unsaved()) save();
+            } }, icon("trash"));
+          list.appendChild(h("li", { class: "pair" }, field(i, "from", "Heard", "Heard"), h("span", { class: "pair-arrow", "aria-hidden": "true" }, icon("chevron")), field(i, "to", "Write", "Write instead"), remove));
+        });
+        add.disabled = draft.length >= WORDS_MAX;
+        full.hidden = draft.length < WORDS_MAX;
+        var back = focusKey ? findFocus(wrap, focusKey) : null;
+        if (back) back.focus();
+      }
+
+      // another change to the saved list (a refused save, say) wins over the rows on screen
+      function sync() {
+        if (!unsaved()) return;
+        draft = savedPairs();
+        var active = document.activeElement;
+        build(wrap.contains(active) && active.dataset ? active.dataset.focus : "");
+      }
+
+      build("");
+      return { el: wrap, sync: sync };
+    }
+
+    function vocabularyControl() {
+      var box = h("textarea", { class: "ob-box words-box", rows: "5", placeholder: "One word or phrase per line", autocomplete: "off", spellcheck: "false", "aria-label": "Vocabulary, one word or phrase per line" });
+      var error = h("div", { class: "field-error", role: "alert", hidden: true });
+
+      function saved() {
+        var words = cfg().vocabulary;
+        return Array.isArray(words) ? words.filter(function (w) { return typeof w === "string"; }) : [];
+      }
+
+      function typed() {
+        return box.value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(function (line) { return line !== ""; });
+      }
+
+      box.addEventListener("change", function () {
+        var words = typed();
+        var tooLong = words.some(function (w) { return Array.from(w).length > WORD_CHARS; });
+        if (words.length > WORDS_MAX || tooLong) {
+          error.textContent = words.length > WORDS_MAX ? "Keep it to " + WORDS_MAX + " lines." : "Each line can be up to " + WORD_CHARS + " characters.";
+          error.hidden = false;
+          return;
+        }
+        error.hidden = true;
+        box.value = words.join("\n");
+        if (JSON.stringify(words) !== JSON.stringify(saved())) patchConfig({ vocabulary: words });
+      });
+
+      function sync() {
+        if (document.activeElement !== box && error.hidden) box.value = saved().join("\n");
+      }
+
+      sync();
+      return { el: h("div", { class: "words-edit" }, box, error), sync: sync };
+    }
+
+    function replacementsCard() {
+      function stacked(title, description, control) {
+        return h("div", { class: "srow srow-stack" }, h("div", { class: "srow-text" }, h("div", { class: "srow-title", text: title }), h("div", { class: "srow-desc", text: description })), control);
+      }
+      return card([
+        stacked("Replacements", "When you say the words on the left, local-stt writes the words on the right. Stays on " + thisDevice() + ".", addSync(replacementsControl())),
+        stacked("Vocabulary", "Names and terms to spell right, one per line. It guides the speech model but can't promise a spelling. Use a replacement for a word that still comes out wrong.", addSync(vocabularyControl()))
+      ]);
+    }
+
     function buildSettings() {
       clear(settingsPanel);
       syncers = [];
@@ -2713,6 +3012,8 @@
       settingsPanel.appendChild(dictation);
       settingsPanel.appendChild(h("h3", { class: "group-title", text: "Output" }));
       settingsPanel.appendChild(outputCard);
+      settingsPanel.appendChild(h("h3", { class: "group-title", text: "Words" }));
+      settingsPanel.appendChild(replacementsCard());
       settingsPanel.appendChild(h("h3", { class: "group-title", text: "Overlay" }));
       settingsPanel.appendChild(overlayCard);
       var troubleRows = [
@@ -3219,8 +3520,10 @@
       var state = h("span", { class: "ob-state" });
       var detail = h("div", { class: "ob-detail" });
       var retry = h("button", { class: "btn btn-quiet ob-retry", type: "button", text: "Try Again", hidden: true, onclick: function () { retryRow(row); } });
-      var node = h("li", { class: "ob-row", "data-row": row.id }, h("div", { class: "ob-row-main" }, h("div", { class: "ob-row-title", text: row.title }), detail), state, retry);
-      row.node = { li: node, state: state, detail: detail, retry: retry };
+      var stop = row.id === "download" ? h("button", { class: "btn btn-quiet stop-dl ob-stop", type: "button", "data-focus": "ob-cancel", "aria-label": "Cancel the speech model download",
+        text: "Cancel", hidden: true, onclick: stopDownloads }) : null;
+      var node = h("li", { class: "ob-row", "data-row": row.id }, h("div", { class: "ob-row-main" }, h("div", { class: "ob-row-title", text: row.title }), detail), state, retry, stop);
+      row.node = { li: node, state: state, detail: detail, retry: retry, stop: stop };
       paintRow(row);
       return node;
     }
@@ -3235,7 +3538,16 @@
       if (row.state === "needs") n.state.appendChild(icon("info"));
       n.state.appendChild(document.createTextNode(ROW_STATES[row.state].label));
       n.detail.textContent = row.state === "running" && row.detail === "" ? row.doing : row.detail;
-      n.retry.hidden = row.state !== "failed";
+      // a stopped download offers Resume; the app keeps what it had fetched
+      var resumable = row.id === "download" && row.state === "needs" && !!OB.dl && OB.dl.status === "stopped";
+      n.retry.hidden = row.state !== "failed" && !resumable;
+      n.retry.textContent = resumable ? "Resume" : "Try Again";
+      if (n.stop) {
+        n.stop.hidden = !(row.state === "running" && !!OB.dl && OB.dl.status === "running");
+        n.stop.textContent = S.stoppingDownload ? "Stopping..." : "Cancel";
+        if (S.stoppingDownload) n.stop.setAttribute("aria-disabled", "true");
+        else n.stop.removeAttribute("aria-disabled");
+      }
       obSyncContinue();
     }
 
@@ -3368,6 +3680,7 @@
       if (dl.status === "already") return { state: "done", detail: "Already downloaded" };
       if (dl.status === "done") return { state: "done", detail: "Downloaded" };
       if (dl.status === "failed") return { state: "failed", detail: dl.error || "The download failed." };
+      if (dl.status === "stopped") return { state: "needs", detail: dl.error || "Download stopped. It resumes where it left off." };
       if (dl.status === "none") return { state: "needs", detail: "Nothing to download." };
       return { state: "running", detail: dlText(dl.info) };
     }
@@ -3401,7 +3714,7 @@
     function obDownloadDone(p) {
       var dl = OB.dl;
       if (!OB.on || !dl || p.id !== dl.id) return;
-      dl.status = p.ok === false ? "failed" : "done";
+      dl.status = p.ok === false ? (isStopped(p.error) ? "stopped" : "failed") : "done";
       dl.error = p.error || "";
       applyDownloadRow();
     }
@@ -3724,7 +4037,8 @@
       }
       var downloading = OB.dl ? OB.dl.status === "running" : !!S.downloading;
       var failed = !!OB.dl && OB.dl.status === "failed";
-      var box = h("textarea", { class: "ob-box", id: "ob-box", rows: "4", placeholder: "Your words appear here", "aria-labelledby": "ob-title ob-prompt", disabled: downloading || failed });
+      var stopped = !!OB.dl && OB.dl.status === "stopped";
+      var box = h("textarea", { class: "ob-box", id: "ob-box", rows: "4", placeholder: "Your words appear here", "aria-labelledby": "ob-title ob-prompt", disabled: downloading || failed || stopped });
       var prompt = h("p", { class: "ob-prompt", id: "ob-prompt" }, "Hold ", keys, " and say something.");
       var success = h("div", { class: "ob-success", role: "status", hidden: true }, icon("check"), h("span", {}, "That's it. Hold ", keycaps(slotParts("hold")), " in any app."));
       box.addEventListener("input", function () {
@@ -3740,11 +4054,18 @@
         el.appendChild(h("p", { class: "ob-note ob-error", role: "alert", text: "The speech model did not download. Pick a model in the Model tab once setup is done." }));
         return null;
       }
+      if (stopped) {
+        el.appendChild(h("p", { class: "ob-note", role: "status", text: OB.dl.error || "Download stopped. It resumes where it left off." }));
+        var resume = h("button", { class: "btn btn-action", type: "button", text: "Resume Download", onclick: function () { retryRow(obRow("download")); } });
+        el.appendChild(h("div", { class: "ob-perm-actions" }, resume));
+        return resume;
+      }
       if (downloading) {
         var track = h("div", { class: "track", role: "progressbar", "aria-label": "Download progress", "aria-valuemin": "0", "aria-valuemax": "100" }, h("i"));
         var line = h("div", { class: "progress-text", role: "status" });
         OB.refs.dl = { track: track, bar: track.firstChild, line: line };
-        el.appendChild(h("div", { class: "ob-dl" }, h("p", { class: "ob-note", text: "The speech model is still downloading. You can try it as soon as it is ready." }), track, line));
+        el.appendChild(h("div", { class: "ob-dl" }, h("p", { class: "ob-note", text: "The speech model is still downloading. You can try it as soon as it is ready." }),
+          h("div", { class: "progress-bar-row" }, track, stopButton("ob-cancel-try", "Cancel the speech model download")), line));
         obTryDownload();
         return null;
       }
@@ -3827,16 +4148,27 @@
       obDownloadProgress(p);
     });
 
+    // a finished download repaints the Model panel in place, so Settings keeps its focus and typed text
+    function repaintAfterDownload() {
+      settleStops();
+      return reloadState().then(renderModels);
+    }
+
     subscribe("model-done", function (p) {
       if (!p || !p.id) return;
       delete S.progress[p.id];
       if (S.loadingModel === p.id) S.loadingModel = "";
-      if (p.ok === false) {
+      delete S.modelErrors[p.id];
+      delete S.modelNotes[p.id];
+      if (p.ok === false && isStopped(p.error)) {
+        S.modelNotes[p.id] = p.error;
+        announce(p.error);
+      } else if (p.ok === false) {
         S.modelErrors[p.id] = p.error || "The download failed. The previous model is still active.";
         toast(S.modelErrors[p.id]);
       }
       obDownloadDone(p);
-      refreshState();
+      repaintAfterDownload();
     });
 
     subscribe("summary-model-progress", function (p) {
@@ -3849,13 +4181,18 @@
     subscribe("summary-model-done", function (p) {
       if (!p || !p.id) return;
       delete S.progress[p.id];
-      if (p.ok === false) {
+      delete S.modelErrors[p.id];
+      delete S.modelNotes[p.id];
+      if (p.ok === false && isStopped(p.error)) {
+        S.modelNotes[p.id] = p.error;
+        announce(p.error);
+      } else if (p.ok === false) {
         S.modelErrors[p.id] = p.error || "The download failed.";
         toast(S.modelErrors[p.id]);
       } else {
         toast("Summary model ready.");
       }
-      refreshState();
+      repaintAfterDownload();
     });
 
     subscribe("note-summary-progress", function (p) {
@@ -3869,11 +4206,20 @@
 
     subscribe("note-summary", function (p) {
       if (!p || typeof p.id !== "string") return;
+      var onStop = !!document.activeElement && !!document.activeElement.dataset && document.activeElement.dataset.focus === "stop-summary";
       S.summarizing = null;
       S.summaryStep = null;
-      if (p.ok === false) toast("Couldn't summarize: " + (p.error || "the model stopped."));
+      S.stoppingSummary = false;
+      if (p.ok === false && isStopped(p.error)) toast(p.error);
+      else if (p.ok === false) toast("Couldn't summarize: " + (p.error || "the model stopped."));
       else announce("Summary ready.");
-      if (S.openNote && S.openNote.id === p.id) openNote(p.id);
+      if (S.openNote && S.openNote.id === p.id) {
+        openNote(p.id).then(function () {
+          // Stop was the focused control, so hand focus to the button that replaced it
+          var again = onStop ? noteView.querySelector(".note-summary .btn-action, .note-summary .sum-head .btn") : null;
+          if (again) again.focus();
+        });
+      }
     });
 
     subscribe("mic-check-level", function (p) {
