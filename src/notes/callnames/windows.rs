@@ -76,14 +76,14 @@ impl Uia {
 
 fn name(element: &IUIAutomationElement) -> Option<String> {
     // SAFETY: a read-only property call on a live UIA element.
-    let name = unsafe { element.CurrentName() }.ok()?.to_string();
+    let name = unsafe { element.CurrentName() }.ok()?.display().to_string();
     (!name.trim().is_empty()).then_some(name)
 }
 
 // The HTML class attribute of a web element, split into its classes.
 fn classes(element: &IUIAutomationElement) -> Vec<String> {
     // SAFETY: a read-only property call on a live UIA element.
-    let raw = unsafe { element.CurrentClassName() }.map(|c| c.to_string());
+    let raw = unsafe { element.CurrentClassName() }.map(|c| c.display().to_string());
     raw.unwrap_or_default()
         .split_whitespace()
         .map(str::to_string)
