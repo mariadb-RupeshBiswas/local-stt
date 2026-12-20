@@ -5,19 +5,16 @@
   <link rel="self" type="application/atom+xml" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml"/>
   <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html"/>
   <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml</id>
-  <updated>2026-12-21T00:00:00Z</updated>
+  <updated>2026-12-21T01:00:00Z</updated>
   <author><name>local-stt</name></author>
   <icon>https://mariadb-rupeshbiswas.github.io/local-stt/icon.svg</icon>
-  <!-- INTEGRATOR, at the 0.15.0 release: move the 0.15.0 entry below out of this comment, set its updated date, and set the feed's updated date to the same value. -->
-  <!--
   <entry>
     <title>0.15.0: stop what you started, find anything you said, keep your words when something goes wrong</title>
     <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-15-0"/>
     <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-15-0</id>
-    <updated>2026-12-28T00:00:00Z</updated>
+    <updated>2026-12-21T01:00:00Z</updated>
     <summary>Stop a model download or a note summary, search every saved dictation and note, add your own word replacements and vocabulary hints, and keep your speech when the microphone drops or the clipboard is busy.</summary>
   </entry>
-  -->
   <entry>
     <title>0.14.7: libraries updated to clear three published security advisories</title>
     <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-14-7"/>

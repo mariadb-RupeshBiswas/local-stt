@@ -53,7 +53,7 @@ const SHOTS = [
     id: "mic-lost-pill",
     alt: "The pill after a microphone drop: it says the speech heard so far is being transcribed",
     url: "?view=overlays&scheme=light",
-    prepare: (page) => pillShot(page, "Microphone lost. Transcribing what was heard", "transcribing"),
+    prepare: (page) => pillShot(page, "Mic lost. Saving it", "transcribing"),
     // the transcribing label is one line with an ellipsis, so a 44-character label is cut in the 220 pt pill; ships once it fits
     needs: [".ov-label", (page) => page.evaluate(() => { const l = document.querySelector(".ov-label"); return l.scrollWidth <= l.clientWidth + 1 || "label is cut off (" + l.scrollWidth + " > " + l.clientWidth + " px)"; })],
     clip: "#wn-wall",
@@ -101,7 +101,7 @@ const SHOTS = [
     alt: "Notes search showing a snippet of the line that matched, so you find a note by what was said",
     url: "?view=main&tab=notes&scheme=light",
     prepare: async (page) => {
-      await page.locator("input[aria-label='Search notes']").fill("budget");
+      await page.locator("input[aria-label='Search notes']").fill("region");
       await page.waitForTimeout(600);
     },
     needs: ["[class*=snippet]"],

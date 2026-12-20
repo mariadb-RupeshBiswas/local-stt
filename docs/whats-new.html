@@ -86,18 +86,15 @@
     <li><a href="#v0-14-7">0.14.7</a></li>
     <li><a href="#earlier">Earlier releases</a></li>
   </ul>
-
-  <!-- INTEGRATOR, at the 0.15.0 release: set the date below (text and datetime), remove the "Upcoming" tag, move the 0.15.0 entry in whats-new.xml out of its comment, and add the screenshots listed in the comments in this entry once they exist. -->
   <article class="release" id="v0-15-0" aria-labelledby="h-0-15-0">
     <div class="meta">
       <span class="ver">0.15.0</span>
-      <span class="tag">Upcoming</span>
-      <time id="date-0-15-0" datetime="2026-12-28">Release date set at release</time>
+      <time id="date-0-15-0" datetime="2026-12-21">21 Dec 2026</time>
     </div>
     <h2 id="h-0-15-0">Stop what you started, find anything you said, and keep your words when something goes wrong</h2>
     <p class="lead">This release is about control and safety nets: you can stop long jobs, search everything you have saved, teach local-stt your own words, and a dropped microphone or a busy clipboard no longer costs you a sentence.</p>
 
-    <!-- SHOT PENDING (UI lane): words.png  (Settings > Words). Regenerate with: node dev/whats-new-shots.mjs words
+    <!-- SHOT PENDING: words.png, callout lands below the fold; fix the shot then uncomment. Regenerate with: node dev/whats-new-shots.mjs words
     <figure>
       <img src="site/whats-new/words.png" width="1440" height="1040" loading="lazy" alt="Settings, Words: replace what you say with how you want it written, and give Whisper your names so they come out right">
       <figcaption>Words: type what you say, get it written your way.</figcaption>
@@ -110,7 +107,7 @@
       <li><strong>Search everything you saved.</strong> History search now looks through every saved dictation, not only the newest 500. Notes search matches the title or any line of the transcript and shows a snippet around the first match, so you can tell which note it is. Capital letters do not matter.</li>
       <li><strong>Stop a download or a summary.</strong> Stop a model download you started by mistake; the part already fetched is kept and the download resumes later where it left off, when the server allows resuming. Stop a note summary that is taking too long; a stopped summary saves nothing and says "Summary stopped."</li>
     </ul>
-    <!-- SHOT PENDING (UI lane): notes-search.png and download-cancel.png. Regenerate with: node dev/whats-new-shots.mjs notes-search download-cancel
+    <!-- SHOT PENDING: notes-search.png (callout covers the snippet) and download-cancel.png (Cancel box clipped); fix then uncomment. Regenerate with: node dev/whats-new-shots.mjs notes-search download-cancel
     <figure>
       <img src="site/whats-new/notes-search.png" width="1440" height="1040" loading="lazy" alt="Notes search showing a snippet of the line that matched, so you find a note by what was said">
       <figcaption>Notes search shows the line that matched.</figcaption>
@@ -127,9 +124,15 @@
       <li><strong>A busy clipboard.</strong> If another app is holding the clipboard, local-stt now tries the copy three more times, 50 ms apart. If it still fails, the finished text is saved in History (when History is on) and the pill says so, instead of the text being lost.</li>
       <li><strong>Notes keep recording when the sound output changes (macOS).</strong> Switch headphones or speakers during a call and the call side of the note is reopened on the new output. If call audio is lost, you are told after about 10 seconds, and told again when it is back. On an output with its own microphone (a headset or USB interface), local-stt now says that only your microphone is being recorded instead of recording the wrong audio.</li>
       <li><strong>Uninstall and install.</strong> Uninstall refuses while another copy is running, with a message, rather than failing half way. On Windows the app is listed in Installed apps, and uninstall removes that entry. A cached older build no longer replaces a newer copy that updated itself, and a fresh install tells you when the command folder is not on your PATH. The README now lists the network addresses to allow and how to load a model offline.</li>
+      <li><strong>A dropped microphone keeps your words.</strong> If the microphone disconnects mid-dictation after about a second of speech, local-stt transcribes what you already said instead of throwing it away.</li>
+      <li><strong>No made-up phrases from a click.</strong> A clip with only a key click or a breath (under 300 ms of speech) now says "No speech heard" instead of pasting a phrase Whisper invented.</li>
+      <li><strong>Accessibility.</strong> Focus stays where you were when a panel refreshes, result counts are announced to screen readers, History and Notes offer Try again when they cannot load, and Windows High Contrast themes are supported. On Windows the call toast has a solid background and a readable Start note button.</li>
       <li><strong>Whisper echo.</strong> When Whisper hears near-silence it can repeat your vocabulary list back; a transcript that is only words copied from that list is now dropped as "no speech".</li>
     </ul>
-    <!-- SHOT PENDING (UI lane or label fix): mic-lost-pill.png. Held back because the 44-character label is cut off in the 220 pt pill. Regenerate with: node dev/whats-new-shots.mjs mic-lost-pill -->
+    <figure>
+      <img src="site/whats-new/mic-lost-pill.png" width="1120" height="400" loading="lazy" alt="The pill after the microphone drops mid-dictation says it is saving what you said, so a dropped microphone no longer loses the sentence">
+      <figcaption>A dropped microphone no longer loses what you already said.</figcaption>
+    </figure>
     <figure>
       <img src="site/whats-new/copy-failed-pill.png" width="1120" height="400" loading="lazy" alt="The pill after a failed copy says the text was saved in History, so a busy clipboard no longer loses what you said">
       <figcaption>A failed copy now says where your text went.</figcaption>

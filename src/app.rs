@@ -1262,7 +1262,7 @@ fn apply(
                 }
             }
             let label = if lost {
-                "Microphone lost. Transcribing what was heard"
+                "Mic lost. Saving it"
             } else {
                 "Transcribing"
             };
