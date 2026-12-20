@@ -98,6 +98,8 @@ fn main() {
         "open_summary_model_page",
         "delete_summary_model",
         "summarize_note",
+        "cancel_download",
+        "cancel_summary",
         "get_history",
         "clear_history",
         "delete_history",

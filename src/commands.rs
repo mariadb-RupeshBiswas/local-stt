@@ -284,6 +284,23 @@ pub fn delete_summary_model(
     Ok(())
 }
 
+/// Stops every model download running now. A resumable one keeps its partial file.
+#[tauri::command]
+pub fn cancel_download() -> Result<(), String> {
+    diag::log("download stop requested");
+    crate::download::stop_all();
+    Ok(())
+}
+
+/// Stops the summary running now; it ends with "Summary stopped." and nothing is saved.
+#[tauri::command]
+pub fn cancel_summary(state: State<'_, Arc<Shared>>) -> Result<(), String> {
+    if crate::summary::run::stop(&state.summarizing, &|| crate::engine::abort_llm(true)) {
+        diag::log("summary stop requested");
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn summarize_note(app: AppHandle, id: String) -> Result<(), String> {
     if !crate::notes::valid_id(&id) {
