@@ -203,6 +203,10 @@ pub(crate) trait Feed: Send {
     fn invalid(&self) -> bool {
         false
     }
+    /// True when the sound output moved to another device that this stream will never hear.
+    fn output_moved(&self) -> bool {
+        false
+    }
 }
 
 impl Feed for Recorder {
@@ -215,10 +219,98 @@ impl Feed for Recorder {
     fn invalid(&self) -> bool {
         self.invalidated()
     }
+    fn output_moved(&self) -> bool {
+        Recorder::output_moved(self)
+    }
 }
 
 // A dead stream is reopened at most this often, so a device that stays gone does not spin.
 const REOPEN_EVERY: Duration = Duration::from_secs(1);
+// The default output is read this often, since a system tap raises no error when it moves.
+const OUTPUT_POLL_EVERY: Duration = Duration::from_secs(1);
+// Failed reopens this long in a row tell the user once.
+const NOTICE_AFTER: Duration = Duration::from_secs(10);
+
+#[derive(Debug, PartialEq)]
+enum Report {
+    Nothing,
+    // The first failed reopen of an outage: one log line.
+    Log,
+    // Still failing after NOTICE_AFTER: one notice.
+    Tell,
+    // Working again after the user was told it was lost.
+    Back,
+}
+
+// What one channel's trouble has already said, so each loss logs once and tells once.
+struct Outage {
+    notice_after: Duration,
+    since: Option<Instant>,
+    told: bool,
+}
+
+impl Outage {
+    fn new() -> Self {
+        Outage {
+            notice_after: NOTICE_AFTER,
+            since: None,
+            told: false,
+        }
+    }
+
+    fn failed(&mut self, now: Instant) -> Report {
+        let Some(since) = self.since else {
+            self.since = Some(now);
+            return Report::Log;
+        };
+        if !self.told && now.saturating_duration_since(since) >= self.notice_after {
+            self.told = true;
+            return Report::Tell;
+        }
+        Report::Nothing
+    }
+
+    fn recovered(&mut self) -> Report {
+        let told = self.told;
+        self.since = None;
+        self.told = false;
+        if told {
+            Report::Back
+        } else {
+            Report::Nothing
+        }
+    }
+}
+
+// Notices join sentences, and some errors end without a full stop.
+fn ended(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
+}
+
+fn lost_notice(speaker: &str, reason: &str) -> String {
+    let lead = if speaker == ME {
+        "Lost your microphone."
+    } else {
+        "Lost the call audio."
+    };
+    format!(
+        "{lead} {} The note carries on if it comes back.",
+        ended(reason)
+    )
+}
+
+fn back_notice(speaker: &str) -> &'static str {
+    if speaker == ME {
+        "Your microphone is back and recording again."
+    } else {
+        "Call audio is back and recording again."
+    }
+}
 
 pub(crate) struct Channel {
     feed: Box<dyn Feed>,
@@ -229,6 +321,10 @@ pub(crate) struct Channel {
     opened: Instant,
     fed: u64,
     last_reopen: Option<Instant>,
+    last_poll: Option<Instant>,
+    // Answer of the latest output poll, kept between polls.
+    moved: bool,
+    outage: Outage,
 }
 
 impl Channel {
@@ -241,8 +337,22 @@ impl Channel {
             opened: Instant::now(),
             fed: 0,
             last_reopen: None,
+            last_poll: None,
+            moved: false,
+            outage: Outage::new(),
         }
     }
+}
+
+fn poll_output(ch: &mut Channel) {
+    if ch
+        .last_poll
+        .is_some_and(|t| t.elapsed() < OUTPUT_POLL_EVERY)
+    {
+        return;
+    }
+    ch.last_poll = Some(Instant::now());
+    ch.moved = ch.feed.output_moved();
 }
 
 // Silence longer than this with no audio delivered is filled in, since loopback sends nothing while the computer is quiet.
@@ -308,9 +418,9 @@ fn open(
             };
             diag::log(&format!("note: {speaker} capture failed: {shown}"));
             let message = if speaker == ME {
-                format!("{e} Only the other side is being recorded.")
+                format!("{} Only the other side is being recorded.", ended(&e))
             } else {
-                format!("{e} Only your microphone is being recorded.")
+                format!("{} Only your microphone is being recorded.", ended(&e))
             };
             let _ = app.emit("notice", json!({ "message": message }));
             None
@@ -325,7 +435,8 @@ pub(crate) fn run(
     opened: &Receiver<Channel>,
     max: Duration,
     mut emit: impl FnMut(&'static str, u64, Vec<f32>),
-    mut reopen: impl FnMut(&'static str) -> Option<Box<dyn Feed>>,
+    mut reopen: impl FnMut(&'static str) -> Result<Box<dyn Feed>, String>,
+    mut notify: impl FnMut(String),
     mut echo: Option<super::echo::Echo>,
 ) -> bool {
     let began = Instant::now();
@@ -350,12 +461,28 @@ pub(crate) fn run(
                 emit(ch.speaker, ch.offset_ms + chunk.start_ms, chunk.pcm);
             }
             let due = ch.last_reopen.is_none_or(|t| t.elapsed() >= REOPEN_EVERY);
-            if ch.feed.invalid() && due {
+            poll_output(ch);
+            if !(ch.feed.invalid() || ch.moved) {
+                if ch.outage.recovered() == Report::Back {
+                    notify(back_notice(ch.speaker).to_string());
+                }
+            } else if due {
                 ch.last_reopen = Some(Instant::now());
                 // The clock and segmenter stay, so the note's timeline runs on across the switch.
-                if let Some(fresh) = reopen(ch.speaker) {
-                    let dead = std::mem::replace(&mut ch.feed, fresh);
-                    dead.close();
+                match reopen(ch.speaker) {
+                    Ok(fresh) => {
+                        let dead = std::mem::replace(&mut ch.feed, fresh);
+                        dead.close();
+                        ch.moved = false;
+                    }
+                    // Only the speaker is logged: the reason can name the microphone.
+                    Err(reason) => match ch.outage.failed(Instant::now()) {
+                        Report::Log => {
+                            diag::log(&format!("note: {} capture lost, retrying", ch.speaker));
+                        }
+                        Report::Tell => notify(lost_notice(ch.speaker, &reason)),
+                        _ => {}
+                    },
                 }
             }
         }
@@ -428,17 +555,20 @@ fn capture(app: AppHandle, id: String, started_ms: u64, stop: Receiver<()>) {
     let began = Instant::now();
     let mut segments = 0usize;
     let reopen_app = app.clone();
-    let reopen = move |speaker: &'static str| -> Option<Box<dyn Feed>> {
+    let reopen = move |speaker: &'static str| -> Result<Box<dyn Feed>, String> {
         let source = if speaker == ME {
             mic_source(&reopen_app)
         } else {
             Source::System
         };
-        let fresh = Recorder::start_from(source, on_level(&reopen_app, speaker)).ok()?;
+        let fresh = Recorder::start_from(source, on_level(&reopen_app, speaker))?;
         diag::log(&format!(
             "note: {speaker} capture reopened after the device changed"
         ));
-        Some(Box::new(fresh))
+        Ok(Box::new(fresh))
+    };
+    let notify = |message: String| {
+        let _ = app.emit("notice", json!({ "message": message }));
     };
     let emit = |speaker, start_ms, pcm| {
         segments += 1;
@@ -448,7 +578,7 @@ fn capture(app: AppHandle, id: String, started_ms: u64, stop: Receiver<()>) {
         .config()
         .echo_cancellation
         .then(super::echo::Echo::new);
-    let hit_max = run(&stop, &opened_rx, MAX_NOTE, emit, reopen, echo);
+    let hit_max = run(&stop, &opened_rx, MAX_NOTE, emit, reopen, notify, echo);
     if hit_max {
         let _ = app.emit(
             "notice",
@@ -627,7 +757,15 @@ mod tests {
         let (_opened_tx, opened_rx) = channel::<Channel>();
         stop_tx.send(()).unwrap();
         let started = Instant::now();
-        let hit_max = run(&stop_rx, &opened_rx, MAX_NOTE, |_, _, _| {}, |_| None, None);
+        let hit_max = run(
+            &stop_rx,
+            &opened_rx,
+            MAX_NOTE,
+            |_, _, _| {},
+            |_| Err("gone".into()),
+            |_| {},
+            None,
+        );
         assert!(!hit_max);
         assert!(started.elapsed() < Duration::from_secs(2));
     }
@@ -650,7 +788,8 @@ mod tests {
             &opened_rx,
             MAX_NOTE,
             |speaker, _, _| speakers.push(speaker),
-            |_| None,
+            |_| Err("gone".into()),
+            |_| {},
             None,
         );
         assert!(speakers.is_empty(), "silence makes no segments");
@@ -698,8 +837,9 @@ mod tests {
             |speaker| {
                 assert_eq!(speaker, OTHERS);
                 reopened += 1;
-                Some(Box::new(Talks(std::sync::Mutex::new(tone(1_000)))))
+                Ok(Box::new(Talks(std::sync::Mutex::new(tone(1_000)))))
             },
+            |_| {},
             Some(crate::notes::echo::Echo::new()),
         );
         assert_eq!(reopened, 1, "a working stream is not reopened again");
@@ -727,11 +867,128 @@ mod tests {
             |_, _, _| {},
             |_| {
                 tries += 1;
-                None
+                Err("gone".into())
             },
+            |_| {},
             None,
         );
         assert!((2..=3).contains(&tries), "{tries} tries in 2.3 s");
+    }
+
+    // A stream that works but sits on an output device the sound no longer goes to.
+    struct Stale;
+    impl Feed for Stale {
+        fn drain(&self) -> Vec<f32> {
+            Vec::new()
+        }
+        fn close(self: Box<Self>) {}
+        fn output_moved(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn an_output_switch_reopens_the_call_channel_once() {
+        let (stop_tx, stop_rx) = channel::<()>();
+        let (opened_tx, opened_rx) = channel::<Channel>();
+        opened_tx
+            .send(Channel::new(Box::new(Stale), OTHERS, 0))
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2_300));
+            stop_tx.send(()).unwrap();
+        });
+        let mut reopened = Vec::new();
+        run(
+            &stop_rx,
+            &opened_rx,
+            MAX_NOTE,
+            |_, _, _| {},
+            |speaker| {
+                reopened.push(speaker);
+                Ok(Box::new(Silent))
+            },
+            |_| {},
+            None,
+        );
+        assert_eq!(
+            reopened,
+            vec![OTHERS],
+            "the fresh stream is not reopened again"
+        );
+    }
+
+    #[test]
+    fn a_loss_that_lasts_is_told_once_and_so_is_the_recovery() {
+        let (stop_tx, stop_rx) = channel::<()>();
+        let (opened_tx, opened_rx) = channel::<Channel>();
+        let mut dead = Channel::new(Box::new(Dead), ME, 0);
+        dead.outage.notice_after = Duration::from_millis(100);
+        opened_tx.send(dead).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(4_000));
+            stop_tx.send(()).unwrap();
+        });
+        let mut tries = 0;
+        let mut notices = Vec::new();
+        run(
+            &stop_rx,
+            &opened_rx,
+            MAX_NOTE,
+            |_, _, _| {},
+            |_| {
+                tries += 1;
+                if tries <= 2 {
+                    Err("Microphone not available".to_string())
+                } else {
+                    Ok(Box::new(Silent))
+                }
+            },
+            |message| notices.push(message),
+            None,
+        );
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].starts_with("Lost your microphone. Microphone not available."));
+        assert!(notices[1].starts_with("Your microphone is back"));
+    }
+
+    #[test]
+    fn an_outage_logs_first_tells_after_the_wait_and_resets_on_recovery() {
+        let t0 = Instant::now();
+        let mut outage = Outage::new();
+        assert_eq!(outage.failed(t0), Report::Log);
+        assert_eq!(outage.failed(t0 + Duration::from_secs(1)), Report::Nothing);
+        assert_eq!(outage.failed(t0 + Duration::from_secs(9)), Report::Nothing);
+        assert_eq!(outage.failed(t0 + Duration::from_secs(10)), Report::Tell);
+        assert_eq!(outage.failed(t0 + Duration::from_secs(60)), Report::Nothing);
+        assert_eq!(outage.recovered(), Report::Back);
+        assert_eq!(outage.recovered(), Report::Nothing);
+        assert_eq!(outage.failed(t0 + Duration::from_secs(70)), Report::Log);
+    }
+
+    #[test]
+    fn a_loss_that_heals_before_the_wait_says_nothing_more() {
+        let t0 = Instant::now();
+        let mut outage = Outage::new();
+        assert_eq!(outage.failed(t0), Report::Log);
+        assert_eq!(outage.failed(t0 + Duration::from_secs(3)), Report::Nothing);
+        assert_eq!(outage.recovered(), Report::Nothing);
+    }
+
+    #[test]
+    fn notices_read_as_whole_sentences_and_name_the_side() {
+        assert_eq!(
+            ended("Microphone not available"),
+            "Microphone not available."
+        );
+        assert_eq!(ended("Pick another. "), "Pick another.");
+        let lost = lost_notice(OTHERS, "System audio not available");
+        assert!(
+            lost.starts_with("Lost the call audio. System audio not available. "),
+            "{lost}"
+        );
+        assert!(lost_notice(ME, "busy").starts_with("Lost your microphone. busy."));
+        assert_ne!(back_notice(ME), back_notice(OTHERS));
     }
 
     fn tone(ms: u64) -> Vec<f32> {
