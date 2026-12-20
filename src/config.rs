@@ -5,8 +5,8 @@ use crate::models::ModelId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -102,6 +102,12 @@ pub struct Config {
     /// Names and terms given to Whisper as spelling hints; user text, never logged or put in a report.
     #[serde(default)]
     pub vocabulary: Vec<String>,
+    /// Records from the built-in microphone, not a Bluetooth headset, when no microphone is chosen.
+    pub builtin_microphone: bool,
+    /// Dictations older than this many days are deleted; 0 keeps them for good.
+    pub history_keep_days: u32,
+    /// Finished notes older than this many days are deleted; 0 keeps them for good.
+    pub notes_keep_days: u32,
 }
 
 impl Default for Config {
@@ -142,6 +148,9 @@ impl Default for Config {
             use_gpu: true,
             word_replacements: Vec::new(),
             vocabulary: Vec::new(),
+            builtin_microphone: false,
+            history_keep_days: 0,
+            notes_keep_days: 0,
         }
     }
 }
@@ -167,18 +176,36 @@ pub(crate) fn private_options() -> OpenOptions {
     OpenOptions::new()
 }
 
-fn backup(path: &Path) {
-    let _ = std::fs::copy(path, with_suffix(path, ".bak"));
+fn is_json_object(bytes: &[u8]) -> bool {
+    matches!(serde_json::from_slice::<Value>(bytes), Ok(Value::Object(_)))
+}
+
+// A broken file never replaces a .bak that still parses.
+fn backup_broken(path: &Path) {
+    let bak = with_suffix(path, ".bak");
+    if std::fs::read(&bak).is_ok_and(|b| is_json_object(&b)) {
+        return;
+    }
+    let _ = std::fs::copy(path, bak);
+}
+
+// The last readable file stays as .bak, so a later broken file has something to fall back on.
+fn refresh_backup(path: &Path, bytes: &[u8]) {
+    let bak = with_suffix(path, ".bak");
+    if std::fs::read(&bak).is_ok_and(|old| old == bytes) {
+        return;
+    }
+    let _ = std::fs::copy(path, bak);
 }
 
 // Keeps every field that parses on its own; a bad field falls back to its default.
-fn parse_fields(parsed: Map<String, Value>) -> (Config, bool) {
+fn parse_fields(parsed: Map<String, Value>) -> Config {
     if let Ok(cfg) = serde_json::from_value::<Config>(Value::Object(parsed.clone())) {
-        return (cfg, false);
+        return cfg;
     }
     let mut fields = match serde_json::to_value(Config::default()) {
         Ok(Value::Object(map)) => map,
-        _ => return (Config::default(), true),
+        _ => return Config::default(),
     };
     let mut cfg = Config::default();
     for (key, value) in parsed {
@@ -195,7 +222,7 @@ fn parse_fields(parsed: Map<String, Value>) -> (Config, bool) {
             }
         }
     }
-    (cfg, true)
+    cfg
 }
 
 pub const MAX_NAME_CHARS: usize = 60;
@@ -259,12 +286,13 @@ pub fn load(path: &Path) -> Config {
     let parsed = match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Object(map)) => map,
         _ => {
-            backup(path);
+            backup_broken(path);
             return Config::default();
         }
     };
+    refresh_backup(path, &bytes);
     let had_setup = parsed.contains_key("setup_done");
-    let (mut cfg, mut repaired) = parse_fields(parsed);
+    let mut cfg = parse_fields(parsed);
     // People with a config from before onboarding are already set up.
     if !had_setup {
         cfg.setup_done = true;
@@ -276,7 +304,6 @@ pub fn load(path: &Path) -> Config {
     clean_word_lists(&mut cfg);
     if crate::hotkey::validate(&cfg.hotkey).is_err() {
         cfg.hotkey = crate::hotkey::default_combo();
-        repaired = true;
     }
     let toggle_bad = cfg.toggle_hotkey.as_ref().is_some_and(|t| {
         crate::hotkey::validate(t).is_err() || crate::hotkey::same(t, &cfg.hotkey)
@@ -284,31 +311,186 @@ pub fn load(path: &Path) -> Config {
     if toggle_bad {
         let fallback = crate::hotkey::default_toggle_combo();
         cfg.toggle_hotkey = (!crate::hotkey::same(&fallback, &cfg.hotkey)).then_some(fallback);
-        repaired = true;
-    }
-    if repaired {
-        backup(path);
     }
     cfg
 }
 
-pub fn save(path: &Path, cfg: &Config) -> std::io::Result<()> {
-    let json = serde_json::to_vec_pretty(cfg).map_err(std::io::Error::other)?;
-    let tmp = with_suffix(path, ".tmp");
-    // A leftover tmp could carry looser permissions.
-    let _ = std::fs::remove_file(&tmp);
-    let written = private_options()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(&json));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+// Enum settings a newer build may have given a value this one cannot read; the file keeps that value.
+const KEEP_RAW: [&str; 4] = ["theme", "appearance", "model", "summary_model"];
+const KEEP_BACKUPS: usize = 3;
+
+fn default_fields() -> Map<String, Value> {
+    match serde_json::to_value(Config::default()) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
     }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+}
+
+fn read_object(path: &Path) -> Option<Map<String, Value>> {
+    match serde_json::from_slice(&std::fs::read(path).ok()?) {
+        Ok(Value::Object(map)) => Some(map),
+        _ => None,
+    }
+}
+
+// Whether this build, with every other field at its default, cannot read the value.
+fn unreadable(key: &str, value: &Value, defaults: &Map<String, Value>) -> bool {
+    let mut probe = defaults.clone();
+    probe.insert(key.to_string(), value.clone());
+    serde_json::from_value::<Config>(Value::Object(probe)).is_err()
+}
+
+// Keys this build does not know, and unreadable enum values it left at the default, stay as they were on disk.
+fn carry_over(json: &mut Map<String, Value>, on_disk: &Map<String, Value>) {
+    let defaults = default_fields();
+    for (key, value) in on_disk {
+        let keep = match defaults.get(key) {
+            None => true,
+            Some(default) => {
+                KEEP_RAW.contains(&key.as_str())
+                    && json.get(key) == Some(default)
+                    && unreadable(key, value, &defaults)
+            }
+        };
+        if keep {
+            json.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+// Only file-name-safe characters, so a hand-edited version cannot name a path.
+fn backup_label(version: Option<&str>) -> String {
+    let clean: String = version
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        .take(32)
+        .collect();
+    if clean.is_empty() || clean.starts_with('.') {
+        "unknown".into()
+    } else {
+        clean
+    }
+}
+
+/// Names to delete so only the `keep` newest remain; ties go to the later name.
+fn stale_backups(mut found: Vec<(String, u128)>, keep: usize) -> Vec<String> {
+    found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    found.into_iter().skip(keep).map(|(name, _)| name).collect()
+}
+
+fn prune_backups(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let prefix = format!("{name}.bak-");
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut found = Vec::new();
+    for entry in read.flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if !file.starts_with(&prefix) {
+            continue;
+        }
+        let age = entry.metadata().and_then(|m| m.modified()).ok();
+        let stamp = age
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        found.push((file, stamp));
+    }
+    for stale in stale_backups(found, KEEP_BACKUPS) {
+        let _ = std::fs::remove_file(dir.join(stale));
+    }
+}
+
+// A copy of the file as the previous version left it, before this version writes anything.
+fn backup_for_new_version(path: &Path, on_disk: &Map<String, Value>, running: &str) {
+    let last = on_disk.get("last_version").and_then(Value::as_str);
+    if last == Some(running) {
+        return;
+    }
+    let target = with_suffix(path, &format!(".bak-{}", backup_label(last)));
+    if std::fs::copy(path, target).is_ok() {
+        prune_backups(path);
+    }
+}
+
+// Only the first save of a run can be the first by this version.
+fn first_save_of_run(path: &Path) -> bool {
+    static SEEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.iter().any(|p| p == path) {
+        return false;
+    }
+    seen.push(path.to_path_buf());
+    true
+}
+
+pub fn save(path: &Path, cfg: &Config) -> std::io::Result<()> {
+    let first = first_save_of_run(path).then_some(env!("CARGO_PKG_VERSION"));
+    save_as(path, cfg, first)
+}
+
+// `new_version` is Some only on the run's first save, which may need a backup of the older version's file.
+fn save_as(path: &Path, cfg: &Config, new_version: Option<&str>) -> std::io::Result<()> {
+    let Value::Object(mut json) = serde_json::to_value(cfg).map_err(std::io::Error::other)? else {
+        return Err(std::io::Error::other("config is not an object"));
+    };
+    if let Some(on_disk) = read_object(path) {
+        if let Some(running) = new_version {
+            backup_for_new_version(path, &on_disk, running);
+        }
+        carry_over(&mut json, &on_disk);
+    }
+    let bytes = serde_json::to_vec_pretty(&json).map_err(std::io::Error::other)?;
+    crate::history::replace(path, &bytes)
+}
+
+pub const DAY_MS: u64 = 86_400_000;
+
+/// Entries stamped before this time are due for deletion; None when the setting is 0 (keep for good).
+pub fn retention_cutoff(now_ms: u64, keep_days: u32) -> Option<u64> {
+    (keep_days > 0).then(|| now_ms.saturating_sub(u64::from(keep_days) * DAY_MS))
+}
+
+pub fn is_expired(stamp_ms: u64, cutoff_ms: u64) -> bool {
+    stamp_ms < cutoff_ms
+}
+
+fn peek_days(path: &Path, key: &str) -> u32 {
+    let days = peek(path, key).and_then(|v| v.as_u64());
+    days.and_then(|d| u32::try_from(d).ok()).unwrap_or(0)
+}
+
+/// Deletes dictations and notes past the keep-days settings; returns how many of each went.
+pub fn run_retention(now_ms: u64) -> (usize, usize) {
+    let path = crate::paths::config_path();
+    let mut gone = (0, 0);
+    if let Some(cutoff) = retention_cutoff(now_ms, peek_days(&path, "history_keep_days")) {
+        match crate::history::purge_older_than(&crate::paths::history_path(), cutoff) {
+            Ok(n) => gone.0 = n,
+            Err(e) => crate::diag::log(&format!("auto-delete of dictations failed: {e}")),
+        }
+    }
+    if let Some(cutoff) = retention_cutoff(now_ms, peek_days(&path, "notes_keep_days")) {
+        match crate::notes::purge_older_than(cutoff) {
+            Ok(n) => gone.1 = n,
+            Err(e) => crate::diag::log(&format!("auto-delete of notes failed: {e}")),
+        }
+    }
+    if gone != (0, 0) {
+        crate::diag::log(&format!(
+            "auto-delete: {} dictations, {} notes",
+            gone.0, gone.1
+        ));
+    }
+    gone
+}
+
+/// One top-level setting as the file holds it, without loading or repairing anything.
+pub fn peek(path: &Path, key: &str) -> Option<Value> {
+    read_object(path)?.remove(key)
 }
 
 #[cfg(test)]
@@ -569,6 +751,227 @@ mod tests {
         std::fs::write(&p, r#"{"toggle_hotkey":null}"#).unwrap();
         assert_eq!(load(&p).toggle_hotkey, None);
     }
+    fn read_json(p: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn save_goes_through_the_durable_replace_and_leaves_no_temp_file() {
+        let p = tmp("durable");
+        save(&p, &Config::default()).unwrap();
+        save(&p, &Config::default()).unwrap();
+        assert!(!with_suffix(&p, ".tmp").exists());
+        assert_eq!(load(&p), Config::default());
+    }
+
+    #[test]
+    fn keys_a_newer_build_wrote_survive_a_save() {
+        let p = tmp("extra-keys");
+        std::fs::write(
+            &p,
+            r#"{"paste":false,"future_flag":{"a":[1,2]},"zeta":"z"}"#,
+        )
+        .unwrap();
+        let mut c = load(&p);
+        c.sounds = false;
+        save(&p, &c).unwrap();
+        let json = read_json(&p);
+        assert_eq!(json["future_flag"], serde_json::json!({"a":[1,2]}));
+        assert_eq!(json["zeta"], "z");
+        assert_eq!(json["paste"], false);
+        assert_eq!(json["sounds"], false);
+    }
+
+    #[test]
+    fn an_unreadable_theme_or_model_stays_in_the_file_until_the_user_picks_another() {
+        let p = tmp("raw-theme");
+        std::fs::write(
+            &p,
+            r#"{"theme":"neon","model":"huge-v9","appearance":"sepia"}"#,
+        )
+        .unwrap();
+        let mut c = load(&p);
+        assert_eq!((c.theme, c.appearance), (Theme::Pill, Appearance::System));
+        c.paste = false;
+        save(&p, &c).unwrap();
+        let json = read_json(&p);
+        assert_eq!(json["theme"], "neon");
+        assert_eq!(json["model"], "huge-v9");
+        assert_eq!(json["appearance"], "sepia");
+        c.theme = Theme::Waveform;
+        save(&p, &c).unwrap();
+        assert_eq!(read_json(&p)["theme"], "waveform");
+        c.theme = Theme::Pill;
+        save(&p, &c).unwrap();
+        assert_eq!(
+            read_json(&p)["theme"],
+            "pill",
+            "a chosen value is never undone"
+        );
+    }
+
+    #[test]
+    fn a_readable_value_is_never_replaced_by_the_file_copy() {
+        let p = tmp("raw-readable");
+        std::fs::write(&p, r#"{"theme":"minimal"}"#).unwrap();
+        let c = Config {
+            theme: Theme::Pill,
+            ..Config::default()
+        };
+        save(&p, &c).unwrap();
+        assert_eq!(read_json(&p)["theme"], "pill");
+    }
+
+    #[test]
+    fn the_first_save_by_a_new_version_keeps_the_old_file() {
+        let p = tmp("ver-bak");
+        std::fs::write(&p, r#"{"last_version":"0.14.6","paste":false}"#).unwrap();
+        save_as(&p, &Config::default(), Some("0.15.0")).unwrap();
+        let bak = with_suffix(&p, ".bak-0.14.6");
+        assert_eq!(read_json(&bak)["paste"], false);
+        save_as(&p, &Config::default(), None).unwrap();
+        assert!(read_json(&bak)["paste"] == false);
+    }
+
+    #[test]
+    fn no_versioned_backup_when_the_same_version_wrote_the_file() {
+        let p = tmp("ver-same");
+        std::fs::write(&p, r#"{"last_version":"0.15.0"}"#).unwrap();
+        save_as(&p, &Config::default(), Some("0.15.0")).unwrap();
+        assert!(!with_suffix(&p, ".bak-0.15.0").exists());
+        let fresh = tmp("ver-fresh");
+        save_as(&fresh, &Config::default(), Some("0.15.0")).unwrap();
+        assert!(!with_suffix(&fresh, ".bak-unknown").exists());
+    }
+
+    #[test]
+    fn a_file_without_a_version_is_backed_up_as_unknown_and_names_stay_safe() {
+        let p = tmp("ver-unknown");
+        std::fs::write(&p, r#"{"paste":false}"#).unwrap();
+        save_as(&p, &Config::default(), Some("0.15.0")).unwrap();
+        assert!(with_suffix(&p, ".bak-unknown").exists());
+        assert_eq!(backup_label(Some("../../x")), "unknown");
+        assert_eq!(backup_label(Some("1.0/../x")), "1.0..x");
+        assert_eq!(backup_label(Some("..")), "unknown");
+        assert_eq!(backup_label(Some("")), "unknown");
+        assert_eq!(backup_label(Some("0.14.6")), "0.14.6");
+    }
+
+    #[test]
+    fn only_the_three_newest_versioned_backups_are_kept() {
+        let found = vec![
+            ("a".to_string(), 10),
+            ("b".to_string(), 40),
+            ("c".to_string(), 20),
+            ("d".to_string(), 30),
+            ("e".to_string(), 5),
+        ];
+        let mut gone = stale_backups(found, 3);
+        gone.sort();
+        assert_eq!(gone, ["a", "e"]);
+        assert!(stale_backups(vec![("a".to_string(), 1)], 3).is_empty());
+    }
+
+    #[test]
+    fn saving_over_a_directory_of_old_backups_prunes_to_three() {
+        let p = tmp("ver-prune");
+        for (i, v) in ["0.10.0", "0.11.0", "0.12.0", "0.13.0"].iter().enumerate() {
+            let bak = with_suffix(&p, &format!(".bak-{v}"));
+            std::fs::write(&bak, "{}").unwrap();
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + i as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&bak)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        std::fs::write(&p, r#"{"last_version":"0.14.0"}"#).unwrap();
+        save_as(&p, &Config::default(), Some("0.15.0")).unwrap();
+        let dir = p.parent().unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("config.json.bak-"))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(names.contains(&"config.json.bak-0.14.0".to_string()));
+        assert!(!names.contains(&"config.json.bak-0.10.0".to_string()));
+    }
+
+    #[test]
+    fn a_broken_file_does_not_replace_a_good_backup() {
+        let p = tmp("bak-keep");
+        std::fs::write(&p, r#"{"paste":false}"#).unwrap();
+        load(&p);
+        let bak = with_suffix(&p, ".bak");
+        assert_eq!(read_json(&bak)["paste"], false);
+        std::fs::write(&p, "").unwrap();
+        assert_eq!(load(&p), Config::default());
+        assert_eq!(
+            read_json(&bak)["paste"],
+            false,
+            "the zero-length file stayed out of .bak"
+        );
+        std::fs::write(&bak, "{broken").unwrap();
+        load(&p);
+        assert_eq!(
+            std::fs::read(&bak).unwrap(),
+            b"",
+            "no good copy: the broken file is kept for a look"
+        );
+    }
+
+    #[test]
+    fn loading_a_good_file_refreshes_the_backup() {
+        let p = tmp("bak-refresh");
+        std::fs::write(&p, r#"{"paste":false}"#).unwrap();
+        load(&p);
+        std::fs::write(&p, r#"{"paste":true,"sounds":false}"#).unwrap();
+        load(&p);
+        assert_eq!(read_json(&with_suffix(&p, ".bak"))["sounds"], false);
+    }
+
+    #[test]
+    fn new_settings_are_off_and_an_older_config_loads() {
+        let c = Config::default();
+        assert!(!c.builtin_microphone);
+        assert_eq!((c.history_keep_days, c.notes_keep_days), (0, 0));
+        let p = tmp("new-settings-old");
+        std::fs::write(&p, r#"{"paste":false}"#).unwrap();
+        assert_eq!(load(&p).history_keep_days, 0);
+        std::fs::write(
+            &p,
+            r#"{"builtin_microphone":true,"history_keep_days":7,"notes_keep_days":30}"#,
+        )
+        .unwrap();
+        let c = load(&p);
+        assert!(c.builtin_microphone);
+        assert_eq!((c.history_keep_days, c.notes_keep_days), (7, 30));
+    }
+
+    #[test]
+    fn peek_reads_one_key_without_repairing_the_file() {
+        let p = tmp("peek");
+        std::fs::write(&p, r#"{"builtin_microphone":true,"hotkey":"junk"}"#).unwrap();
+        assert_eq!(peek(&p, "builtin_microphone"), Some(Value::Bool(true)));
+        assert_eq!(peek(&p, "missing"), None);
+        assert_eq!(peek(&tmp("peek-none"), "x"), None);
+        assert_eq!(peek_days(&p, "history_keep_days"), 0);
+        assert!(!with_suffix(&p, ".bak").exists());
+    }
+
+    #[test]
+    fn retention_cutoff_is_days_back_and_zero_keeps_everything() {
+        assert_eq!(retention_cutoff(10 * DAY_MS, 0), None);
+        assert_eq!(retention_cutoff(10 * DAY_MS, 7), Some(3 * DAY_MS));
+        assert_eq!(retention_cutoff(DAY_MS, 90), Some(0), "never below zero");
+        assert_eq!(retention_cutoff(DAY_MS, u32::MAX), Some(0));
+        assert!(is_expired(99, 100) && !is_expired(100, 100) && !is_expired(101, 100));
+    }
+
     #[cfg(unix)]
     #[test]
     fn saved_file_is_owner_only() {
