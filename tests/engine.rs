@@ -1,6 +1,9 @@
 use local_stt::engine::{Engine, Opts};
 use std::path::PathBuf;
 
+// The abort flag is process-wide, so the tests that raise it must not overlap.
+static ABORT_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn model() -> Option<PathBuf> {
     let p = PathBuf::from(std::env::var("LOCAL_STT_TEST_MODEL").ok()?);
     p.exists().then_some(p)
@@ -217,6 +220,7 @@ fn aborted_preview_stops_but_final_still_runs() {
         language: "auto".into(),
         threads: 4,
     };
+    let _flag = ABORT_FLAG.lock().unwrap_or_else(|e| e.into_inner());
     local_stt::engine::abort_previews(true);
     let preview = e.transcribe_preview(&pcm, &opts);
     let final_pass = e.transcribe(&pcm, &opts);
@@ -276,6 +280,7 @@ fn a_hinted_preview_stops_like_any_other_preview() {
         language: "auto".into(),
         threads: 4,
     };
+    let _flag = ABORT_FLAG.lock().unwrap_or_else(|e| e.into_inner());
     local_stt::engine::abort_previews(true);
     let preview = e.transcribe_preview_hinted(&pcm, &opts, "Kubernetes");
     local_stt::engine::abort_previews(false);

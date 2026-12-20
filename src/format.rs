@@ -485,7 +485,15 @@ fn match_at(text: &[char], at: usize, parts: &[Vec<char>]) -> Option<usize> {
 }
 
 fn starts_clean(text: &[char], at: usize, first: char) -> bool {
-    !first.is_alphanumeric() || at == 0 || !text[at - 1].is_alphanumeric()
+    if !first.is_alphanumeric() || at == 0 {
+        return true;
+    }
+    match text[at - 1] {
+        c if c.is_alphanumeric() => false,
+        // "we're": an apostrophe inside a word does not start a new one.
+        '\'' => !(at >= 2 && text[at - 2].is_alphanumeric()),
+        _ => true,
+    }
 }
 
 fn ends_clean(text: &[char], end: usize, last: char) -> bool {
@@ -507,8 +515,7 @@ fn ends_clean(text: &[char], end: usize, last: char) -> bool {
     }
 }
 
-/// Swaps heard words for what the user wants written: case-insensitive, whole words only.
-/// One pass over the text, so a replacement is never matched again; the longest heard text wins.
+/// Swaps heard words for what the user wants written: case-insensitive, whole words, longest match first.
 pub fn apply_replacements(text: &str, rules: &[WordReplacement]) -> String {
     let mut compiled: Vec<Rule> = Vec::new();
     for rule in rules {
@@ -562,22 +569,24 @@ pub fn apply_replacements(text: &str, rules: &[WordReplacement]) -> String {
     out
 }
 
-// Whisper keeps at most 224 tokens of prompt; a name is often two or three, so stay well under by words.
-const MAX_PROMPT_WORDS: usize = 112;
+// The shim keeps 112 tokens of hint; an uncommon name costs about one token per 2.5 characters, so whole entries fit.
+const MAX_PROMPT_CHARS: usize = 300;
 
-/// The words list as Whisper's spelling hint: entries in order, as many as fit.
+/// The words list as Whisper's spelling hint: entries in order, as many whole ones as fit.
 pub fn vocabulary_prompt(vocabulary: &[String]) -> Option<String> {
-    let mut used = 0;
-    let mut kept: Vec<&str> = Vec::new();
+    let mut prompt = String::new();
     for entry in vocabulary {
-        let count = entry.split_whitespace().count();
-        if count == 0 || used + count > MAX_PROMPT_WORDS {
+        let entry = entry.trim();
+        let joined = prompt.chars().count() + entry.chars().count() + 2;
+        if entry.is_empty() || joined > MAX_PROMPT_CHARS {
             continue;
         }
-        used += count;
-        kept.push(entry.trim());
+        if !prompt.is_empty() {
+            prompt.push_str(", ");
+        }
+        prompt.push_str(entry);
     }
-    (!kept.is_empty()).then(|| kept.join(", "))
+    (!prompt.is_empty()).then_some(prompt)
 }
 
 fn plain_words(text: &str) -> Vec<String> {
@@ -906,6 +915,15 @@ mod tests {
     }
 
     #[test]
+    fn a_short_rule_does_not_fire_inside_a_contraction() {
+        let rules = [rule("re", "RE"), rule("s", "S")];
+        assert_eq!(
+            apply_replacements("we're sure it's re: this", &rules),
+            "we're sure it's RE: this"
+        );
+    }
+
+    #[test]
     fn multi_word_rules_match_across_any_whitespace() {
         let rules = [rule("open   ai", "OpenAI")];
         assert_eq!(apply_replacements("open ai", &rules), "OpenAI");
@@ -980,15 +998,27 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_stays_within_its_word_budget() {
+    fn the_prompt_keeps_the_first_whole_entries_within_its_budget() {
         let many: Vec<String> = (0..200).map(|i| format!("term{i}")).collect();
         let prompt = vocabulary_prompt(&many).unwrap();
-        assert_eq!(prompt.split(", ").count(), MAX_PROMPT_WORDS);
-        assert!(prompt.starts_with("term0, term1,"));
-        let big = vec!["w ".repeat(MAX_PROMPT_WORDS), "small".to_string()];
-        assert_eq!(vocabulary_prompt(&big).as_deref(), Some(big[0].trim()));
-        let too_big = vec!["w ".repeat(MAX_PROMPT_WORDS + 1), "small".to_string()];
-        assert_eq!(vocabulary_prompt(&too_big).as_deref(), Some("small"));
+        assert!(prompt.chars().count() <= MAX_PROMPT_CHARS, "{prompt}");
+        assert!(prompt.starts_with("term0, term1, term2,"));
+        // Whole entries only: the last one is complete and the next one would not have fit.
+        let kept = prompt.split(", ").count();
+        assert!(prompt.ends_with(&format!("term{}", kept - 1)));
+        assert!(kept > 30, "a normal list of names fits: {kept}");
+    }
+
+    #[test]
+    fn an_entry_too_big_for_the_budget_is_skipped_not_cut() {
+        let huge = "x".repeat(MAX_PROMPT_CHARS);
+        let list = vec![huge, "Priya".to_string()];
+        assert_eq!(vocabulary_prompt(&list).as_deref(), Some("Priya"));
+        let edge = "y".repeat(MAX_PROMPT_CHARS - 2);
+        assert_eq!(
+            vocabulary_prompt(std::slice::from_ref(&edge)).as_deref(),
+            Some(edge.as_str())
+        );
     }
 
     #[test]
