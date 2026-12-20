@@ -290,3 +290,94 @@ fn a_hinted_preview_stops_like_any_other_preview() {
         .unwrap();
     assert!(live.to_lowercase().contains("september"), "{live:?}");
 }
+
+// Quiet room noise from a fixed seed, so the clip is the same on every run.
+#[cfg(target_os = "macos")]
+fn room_noise(secs: f32, seed: &mut u32) -> Vec<f32> {
+    (0..(secs * 16_000.0) as usize)
+        .map(|_| {
+            *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((*seed >> 16) as f32 / 65_536.0 - 0.5) * 0.004
+        })
+        .collect()
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn speech_across_the_30_second_window_edge_is_kept() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    let first = speak_to_pcm(
+        "The red barn stands beside the river at the edge of the old village.",
+        None,
+    );
+    let second = speak_to_pcm(
+        "Please send the signed contract to the finance team before the end of the month, and bring your passport and the printed boarding pass to the airport desk.",
+        None,
+    );
+    if !usable(&first) || !usable(&second) {
+        return;
+    }
+    let opts = Opts {
+        translate: false,
+        language: "auto".into(),
+        threads: 4,
+    };
+    let mut seed = 7;
+    // The second sentence starts at 24 s and runs past the 30 s window; it was cut to "Pass to the airport desk".
+    for starts_at in [24.0f32, 27.0, 29.0] {
+        let mut pcm = first.clone();
+        pcm.extend(room_noise(
+            starts_at - first.len() as f32 / 16_000.0,
+            &mut seed,
+        ));
+        pcm.extend(&second);
+        assert!(pcm.len() > 30 * 16_000);
+        let out = e.transcribe(&pcm, &opts).unwrap().to_lowercase();
+        for word in ["contract", "finance", "passport", "boarding", "airport"] {
+            assert!(
+                out.contains(word),
+                "{word} missing at {starts_at}s: {out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_long_pause_inside_a_long_clip_loses_nothing() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    let first = speak_to_pcm(
+        "The red barn stands beside the river at the edge of the old village.",
+        None,
+    );
+    let second = speak_to_pcm(
+        "Please send the signed contract to the finance team before the end of the month.",
+        None,
+    );
+    if !usable(&first) || !usable(&second) {
+        return;
+    }
+    let mut seed = 11;
+    let mut pcm = first;
+    pcm.extend(room_noise(38.0, &mut seed));
+    pcm.extend(&second);
+    let opts = Opts {
+        translate: true,
+        language: "auto".into(),
+        threads: 4,
+    };
+    let out = e.transcribe(&pcm, &opts).unwrap().to_lowercase();
+    assert!(out.contains("barn"), "{out:?}");
+    assert!(
+        out.contains("contract") && out.contains("finance"),
+        "{out:?}"
+    );
+}

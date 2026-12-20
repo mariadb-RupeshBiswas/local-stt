@@ -570,7 +570,7 @@ pub fn apply_replacements(text: &str, rules: &[WordReplacement]) -> String {
 }
 
 // The shim keeps 112 tokens of hint; an uncommon name costs about one token per 2.5 characters, so whole entries fit.
-const MAX_PROMPT_CHARS: usize = 300;
+pub const MAX_PROMPT_CHARS: usize = 300;
 
 /// The words list as Whisper's spelling hint: entries in order, as many whole ones as fit.
 pub fn vocabulary_prompt(vocabulary: &[String]) -> Option<String> {
