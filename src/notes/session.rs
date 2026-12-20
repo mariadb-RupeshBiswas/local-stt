@@ -6,7 +6,7 @@ use crate::app::{self, lock, Job};
 use crate::diag;
 use crate::recorder::{Recorder, Source};
 use serde_json::json;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -14,6 +14,65 @@ use tauri::{AppHandle, Emitter};
 const DRAIN_EVERY: Duration = Duration::from_millis(250);
 // Meetings past this length stop on their own, so a forgotten note cannot run for days.
 const MAX_NOTE: Duration = Duration::from_secs(4 * 3600);
+
+// When the call side and the microphone last carried sound (ms since the epoch, 0 = not this note), for the call-ended prompt.
+static LAST_SOUND: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+// While true the note hears silence from the microphone; the stream itself keeps running.
+static ME_MUTED: AtomicBool = AtomicBool::new(false);
+// Peak that counts as sound; the call tap sends exact zeros when nothing plays.
+const SOUND_PEAK: f32 = 0.02;
+
+fn is_sound(audio: &[f32]) -> bool {
+    audio.iter().any(|s| s.abs() >= SOUND_PEAK)
+}
+
+// Zeros keep the stream's clock and health while nothing of the user's voice goes on.
+fn silence_if_muted(speaker: &str, audio: &mut [f32]) {
+    if speaker == ME && mic_muted() {
+        audio.fill(0.0);
+    }
+}
+
+fn side(speaker: &str) -> usize {
+    usize::from(speaker == ME)
+}
+
+/// When each side last carried sound, as (call side, microphone), ms since the epoch; 0 means not yet.
+pub fn last_sound_ms() -> (u64, u64) {
+    (
+        LAST_SOUND[0].load(Ordering::Relaxed),
+        LAST_SOUND[1].load(Ordering::Relaxed),
+    )
+}
+
+/// True while the user's microphone is muted inside the running note.
+pub fn mic_muted() -> bool {
+    ME_MUTED.load(Ordering::Relaxed)
+}
+
+// What the main window reads for a recording note.
+fn recording_state(id: &str, started_ms: u64, muted: bool) -> serde_json::Value {
+    json!({ "id": id, "status": "recording", "startedMs": started_ms, "micMuted": muted })
+}
+
+/// Mutes or unmutes the microphone inside the running note; the call side keeps recording.
+pub fn set_mic_muted(app: &AppHandle, muted: bool) -> Result<(), String> {
+    let Some((id, started_ms)) = active(app) else {
+        return Err("No note is recording.".into());
+    };
+    ME_MUTED.store(muted, Ordering::Relaxed);
+    diag::log(if muted {
+        "note: microphone muted"
+    } else {
+        "note: microphone unmuted"
+    });
+    let _ = app.emit_to(
+        app::MAIN,
+        "note-state",
+        recording_state(&id, started_ms, muted),
+    );
+    Ok(())
+}
 
 pub struct Running {
     pub id: String,
@@ -84,6 +143,10 @@ pub fn start(app: &AppHandle) -> Result<String, String> {
         summary: None,
     };
     super::begin(&note).map_err(|e| format!("Could not start the note: {e}"))?;
+    ME_MUTED.store(false, Ordering::Relaxed);
+    for last in &LAST_SOUND {
+        last.store(0, Ordering::Relaxed);
+    }
     let (stop_tx, stop_rx) = channel::<()>();
     *running = Some(Running {
         id: id.clone(),
@@ -108,13 +171,21 @@ pub fn start(app: &AppHandle) -> Result<String, String> {
     let _ = app.emit_to(
         app::MAIN,
         "note-state",
-        json!({ "id": id, "status": "recording", "startedMs": started_ms }),
+        recording_state(&id, started_ms, false),
     );
     Ok(id)
 }
 
 // Looks at the call app every second while this note records: who is talking each time, the full list every few seconds.
 fn sample_call_names(app: AppHandle, id: String) {
+    sample_loop(&app, &id);
+    // A call app switched into a special accessibility mode for the reads goes back as it was; a new note has its own sampler.
+    if active(&app).is_none() {
+        super::callnames::release_wakes();
+    }
+}
+
+fn sample_loop(app: &AppHandle, id: &str) {
     let mut tick: u64 = 0;
     let mut unreadable: u32 = 0;
     let mut no_talker: u32 = 0;
@@ -122,14 +193,14 @@ fn sample_call_names(app: AppHandle, id: String) {
     let mut muted_hinted = false;
     let mut web_live = false;
     loop {
-        let Some((now_id, started_ms)) = active(&app) else {
+        let Some((now_id, started_ms)) = active(app) else {
             return;
         };
         if now_id != id {
             return;
         }
         let full = tick % super::callnames::EVERY_SECS == 0;
-        let border = app::shared_of(&app).config().speaking_border;
+        let border = app::shared_of(app).config().speaking_border;
         let look = super::callnames::look(full, web_live, border);
         web_live = look.as_ref().is_some_and(|l| l.web_live) || (web_live && !full);
         if let Some(look) = look {
@@ -144,14 +215,14 @@ fn sample_call_names(app: AppHandle, id: String) {
                 let _ = app.emit("notice", json!({ "message": BORDER_HINT }));
             }
             let at = app::now_ms().saturating_sub(started_ms);
-            let user_name = app::shared_of(&app).config().user_name;
-            let muted = super::callnames::heard_audio(&id, at, &look.rows, user_name.as_deref());
+            let user_name = app::shared_of(app).config().user_name;
+            let muted = super::callnames::heard_audio(id, at, &look.rows, user_name.as_deref());
             if muted == Some(true) && !muted_hinted {
                 muted_hinted = true;
                 let _ = app.emit("notice", json!({ "message": MUTED_HINT }));
             }
             if let Some(name) = look.speaking {
-                super::callnames::heard_speaking(&id, at, name);
+                super::callnames::heard_speaking(id, at, name);
             }
             if full {
                 unreadable = if look.in_meeting && look.rows.is_empty() {
@@ -163,7 +234,7 @@ fn sample_call_names(app: AppHandle, id: String) {
                 if unreadable == HINT_AFTER_LOOKS {
                     let _ = app.emit("notice", json!({ "message": CALL_NAMES_HINT }));
                 }
-                super::callnames::remember(&id, look.rows, look.source);
+                super::callnames::remember(id, look.rows, look.source);
             }
         }
         tick += 1;
@@ -392,7 +463,8 @@ fn on_level(app: &AppHandle, speaker: &'static str) -> Box<dyn Fn(f32) + Send> {
             .notes_pill
             .load(Ordering::Relaxed)
         {
-            let _ = level_app.emit("overlay-level", json!({ "level": level }));
+            let shown = if mic_muted() { 0.0 } else { level };
+            let _ = level_app.emit("overlay-level", json!({ "level": shown }));
         }
     })
 }
@@ -455,6 +527,13 @@ pub(crate) fn run(
         if let Some(e) = echo.as_mut() {
             cancel_echo(e, &channels, &mut drained, &mut aligned);
         }
+        // Muted audio is replaced after echo cancellation (which still needs the real microphone) and before anything can hear it.
+        for (ch, audio) in channels.iter().zip(drained.iter_mut()) {
+            silence_if_muted(ch.speaker, audio);
+            if is_sound(audio) {
+                LAST_SOUND[side(ch.speaker)].store(app::now_ms(), Ordering::Relaxed);
+            }
+        }
         for (ch, audio) in channels.iter_mut().zip(drained) {
             let elapsed = ch.opened.elapsed().as_millis() as u64;
             for chunk in feed(ch, &audio, elapsed) {
@@ -492,7 +571,8 @@ pub(crate) fn run(
         }
     }
     for mut ch in channels.drain(..) {
-        let audio = ch.feed.drain();
+        let mut audio = ch.feed.drain();
+        silence_if_muted(ch.speaker, &mut audio);
         let elapsed = ch.opened.elapsed().as_millis() as u64;
         let mut chunks = feed(&mut ch, &audio, elapsed);
         chunks.extend(ch.segmenter.flush());
@@ -1030,5 +1110,73 @@ mod tests {
         assert!(!at_least("14.5", 14, 6));
         assert!(!at_least("13.7.2", 14, 6));
         assert!(!at_least("", 14, 6));
+    }
+
+    // A stream that plays the same speech on every drain, so a muted run is easy to tell from an open one.
+    struct Speech;
+    impl Feed for Speech {
+        fn drain(&self) -> Vec<f32> {
+            tone(400)
+        }
+        fn close(self: Box<Self>) {}
+    }
+
+    // Runs one microphone channel that speaks for about a second; returns how many segments came out.
+    fn mic_segments() -> usize {
+        let (stop_tx, stop_rx) = channel::<()>();
+        let (opened_tx, opened_rx) = channel::<Channel>();
+        opened_tx
+            .send(Channel::new(Box::new(Speech), ME, 0))
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1_000));
+            stop_tx.send(()).unwrap();
+        });
+        let mut segments = 0;
+        run(
+            &stop_rx,
+            &opened_rx,
+            MAX_NOTE,
+            |_, _, _| segments += 1,
+            |_| Err("gone".into()),
+            |_| {},
+            None,
+        );
+        segments
+    }
+
+    #[test]
+    fn a_muted_microphone_adds_nothing_to_the_note_and_unmuting_brings_it_back() {
+        ME_MUTED.store(true, Ordering::Relaxed);
+        let muted = mic_segments();
+        let heard_while_muted = last_sound_ms().1;
+        ME_MUTED.store(false, Ordering::Relaxed);
+        let open = mic_segments();
+        assert_eq!(muted, 0, "muted speech must not reach the segmenter");
+        assert!(open > 0, "the same speech is heard once unmuted");
+        assert!(last_sound_ms().1 >= heard_while_muted);
+    }
+
+    #[test]
+    fn sound_means_a_real_peak_not_silence_or_faint_noise() {
+        assert!(!is_sound(&[]));
+        assert!(!is_sound(&[0.0; 4_000]));
+        assert!(!is_sound(&[0.005, -0.01, 0.0]));
+        assert!(is_sound(&[0.0, -0.03]));
+    }
+
+    #[test]
+    fn the_call_side_is_slot_zero_and_the_microphone_slot_one() {
+        assert_eq!(side(OTHERS), 0);
+        assert_eq!(side(ME), 1);
+    }
+
+    #[test]
+    fn a_recording_note_reports_whether_the_microphone_is_muted() {
+        let s = recording_state("n1", 5, true);
+        assert_eq!(s["status"], json!("recording"));
+        assert_eq!(s["startedMs"], json!(5));
+        assert_eq!(s["micMuted"], json!(true));
+        assert_eq!(recording_state("n1", 5, false)["micMuted"], json!(false));
     }
 }
