@@ -6,10 +6,16 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.7] - 2026-12-21
+
 ### Changed
 
 - Tauri 2.13.1 and tauri-build 2.8.1, sha2 0.11.3, cc 1.14.0. The tray icon uses
   `icon_templated`, which replaces the deprecated `icon_as_template`.
+- windows 0.101 and windows-sys 0.101 (Windows only). `BSTR` no longer implements `Display`, so
+  meeting call names read the element name and class through `BSTR::display`.
+- CI: cargo-deny-action 2.1.5, setup-uv 10.4.2, CodeQL action 4.39.6, zizmor-action 0.9.2; UI
+  checks on playwright-core 1.66.0.
 
 ### Security
 
