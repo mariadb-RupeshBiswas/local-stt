@@ -2,6 +2,13 @@
 
 pub const MIN_HOLD_MS: u64 = 300;
 pub const MAX_RECORDING_MS: u64 = 5 * 60 * 1000;
+/// A lost microphone keeps what was said only when this much of it was speech.
+pub const MIN_SALVAGE_VOICED_MS: u64 = 1_000;
+
+/// Whether audio captured before the microphone stream died is worth transcribing.
+pub fn keep_after_loss(voiced_ms: u64) -> bool {
+    voiced_ms >= MIN_SALVAGE_VOICED_MS
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -10,6 +17,8 @@ pub enum Input {
     Toggle,
     Cancel,
     Timeout,
+    /// The capture stream died while recording.
+    MicLost,
     TranscribeDone,
 }
 
@@ -20,6 +29,8 @@ pub enum Action {
     /// A push-to-talk hold became hands-free; keep recording.
     HandsFree,
     StopAndTranscribe,
+    /// Like a stop, but the audio is kept only when `keep_after_loss` says so.
+    SalvageRecording,
     CancelRecording,
     Idle,
 }
@@ -101,6 +112,10 @@ impl Machine {
             (Phase::Recording { .. }, Input::Timeout) => {
                 self.phase = Phase::Transcribing;
                 Action::StopAndTranscribe
+            }
+            (Phase::Recording { .. }, Input::MicLost) => {
+                self.phase = Phase::Transcribing;
+                Action::SalvageRecording
             }
             (Phase::Recording { .. }, Input::Cancel) => {
                 self.phase = Phase::Idle;
@@ -205,6 +220,41 @@ mod tests {
     fn cancel_when_idle_does_nothing() {
         let mut s = Machine::new();
         assert_eq!(s.on(Input::Cancel, 0), Action::None);
+    }
+
+    #[test]
+    fn mic_lost_while_recording_salvages_then_finishes() {
+        let mut s = Machine::new();
+        s.on(Input::Pressed, 0);
+        assert_eq!(s.on(Input::MicLost, 4_000), Action::SalvageRecording);
+        assert!(!s.is_recording());
+        // The held shortcut still releases later; nothing starts or stops again.
+        assert_eq!(s.on(Input::Released, 4_500), Action::None);
+        assert_eq!(s.on(Input::TranscribeDone, 5_000), Action::Idle);
+    }
+
+    #[test]
+    fn mic_lost_in_hands_free_salvages_too() {
+        let mut s = Machine::new();
+        s.on(Input::Toggle, 0);
+        assert_eq!(s.on(Input::MicLost, 2_000), Action::SalvageRecording);
+    }
+
+    #[test]
+    fn mic_lost_when_not_recording_does_nothing() {
+        let mut s = Machine::new();
+        assert_eq!(s.on(Input::MicLost, 0), Action::None);
+        s.on(Input::Pressed, 0);
+        s.on(Input::Released, 1_000);
+        assert_eq!(s.on(Input::MicLost, 1_100), Action::None);
+    }
+
+    #[test]
+    fn salvage_needs_about_a_second_of_speech() {
+        assert!(!keep_after_loss(0));
+        assert!(!keep_after_loss(990));
+        assert!(keep_after_loss(1_000));
+        assert!(keep_after_loss(12_000));
     }
 
     #[test]

@@ -527,6 +527,12 @@ fn settings_json(cfg: &Config) -> String {
             "not set"
         };
         map.insert("user_name".into(), Value::String(name.into()));
+        // The words lists are the user's own text; only how many entries there are is shown.
+        map.insert(
+            "word_replacements".into(),
+            Value::from(cfg.word_replacements.len()),
+        );
+        map.insert("vocabulary".into(), Value::from(cfg.vocabulary.len()));
         // The saved pill position names a screen, and a screen can be "Jane's iPad".
         if cfg.overlay_pos.is_some() {
             map.insert("overlay_pos".into(), Value::String("saved".into()));
@@ -769,6 +775,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn settings_show_only_how_many_words_are_listed() {
+        let cfg = Config {
+            word_replacements: vec![crate::config::WordReplacement {
+                from: "priya's project".into(),
+                to: "Project Orchid".into(),
+            }],
+            vocabulary: vec!["Orchid".into(), "Quentin".into()],
+            ..Config::default()
+        };
+        let json = settings_json(&cfg);
+        for secret in ["priya", "Orchid", "Quentin"] {
+            assert!(!json.contains(secret), "{secret} leaked: {json}");
+        }
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["word_replacements"], 1);
+        assert_eq!(value["vocabulary"], 2);
     }
 
     #[test]

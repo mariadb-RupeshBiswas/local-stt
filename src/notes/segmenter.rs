@@ -13,7 +13,7 @@ const MAX_FRAMES: usize = 833;
 // Keeps the start of the first word, which is often quieter than the threshold.
 const PREROLL_FRAMES: usize = 10;
 // Clicks and coughs shorter than this are not worth a transcription pass.
-const MIN_SPEECH_FRAMES: usize = 10;
+pub const MIN_SPEECH_FRAMES: usize = 10;
 
 pub struct Chunk {
     /// Milliseconds from the start of the note.

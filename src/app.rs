@@ -121,6 +121,8 @@ impl Shared {
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> Config {
         let mut guard = lock(&self.config);
         f(&mut guard);
+        // Every writer, the UI included, gets the words lists held to their limits.
+        config::clean_word_lists(&mut guard);
         let _ = config::save(&paths::config_path(), &guard);
         guard.clone()
     }
@@ -1066,25 +1068,17 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                 }
             }
             if recorder.as_ref().is_some_and(Recorder::invalidated) {
-                // A dead stream yields silence; stop at once instead of transcribing it.
+                // A dead stream yields silence; stop at once, and keep only the speech heard before it died.
                 diag::log("recording stopped: the microphone stream was lost");
-                machine.on(Input::Cancel, now);
-                apply(
-                    &app,
-                    Action::CancelRecording,
-                    &mut recorder,
-                    &mut machine,
-                    now,
-                );
+                let action = match machine.on(Input::MicLost, now) {
+                    // A recorder outliving its recording phase must still be torn down.
+                    Action::None => Action::CancelRecording,
+                    action => action,
+                };
+                apply(&app, action, &mut recorder, &mut machine, now);
                 shared(&app)
                     .dictating
                     .store(recorder.is_some(), Ordering::SeqCst);
-                let cfg = shared(&app).config();
-                fail(
-                    &app,
-                    "Microphone disconnected. Recording stopped",
-                    cfg.sounds,
-                );
             }
             if let Some(since) = machine.recording_since() {
                 if now.saturating_sub(since) >= MAX_RECORDING_MS {
@@ -1205,12 +1199,13 @@ fn apply(
                 }
             }
         }
-        Action::StopAndTranscribe => {
+        action @ (Action::StopAndTranscribe | Action::SalvageRecording) => {
+            let lost = action == Action::SalvageRecording;
             let Some(r) = recorder.take() else {
                 machine.on(Input::TranscribeDone, now);
                 return;
             };
-            if cfg.sounds {
+            if cfg.sounds && !lost {
                 sound::play(sound::Cue::Stop);
             }
             let rec: Recording = r.stop();
@@ -1224,22 +1219,52 @@ fn apply(
                     "silent".into()
                 }
             ));
-            if rec.samples_16k.is_empty() || audio::is_silent(&rec.samples_16k, audio::SILENCE_RMS)
-            {
-                machine.on(Input::TranscribeDone, now);
-                if crate::meeting::mic_blocked() {
-                    diag::log("microphone blocked by Windows privacy settings");
+            let voiced = audio::voiced_ms(&rec.samples_16k, audio::SILENCE_RMS);
+            if lost {
+                if !crate::state::keep_after_loss(voiced) {
+                    diag::log(&format!(
+                        "microphone lost; {voiced} ms of speech is too little to keep"
+                    ));
+                    machine.on(Input::TranscribeDone, now);
                     fail(
                         app,
-                        "Microphone blocked in Windows privacy settings",
+                        "Microphone disconnected. Recording stopped",
                         cfg.sounds,
                     );
-                } else {
-                    fail(app, "No speech heard", cfg.sounds);
+                    return;
                 }
-                return;
+                diag::log(&format!(
+                    "microphone lost; transcribing the {voiced} ms of speech captured"
+                ));
+            } else {
+                let silent = rec.samples_16k.is_empty()
+                    || audio::is_silent(&rec.samples_16k, audio::SILENCE_RMS);
+                if silent || !audio::has_enough_voice(&rec.samples_16k, audio::SILENCE_RMS) {
+                    machine.on(Input::TranscribeDone, now);
+                    if silent && crate::meeting::mic_blocked() {
+                        diag::log("microphone blocked by Windows privacy settings");
+                        fail(
+                            app,
+                            "Microphone blocked in Windows privacy settings",
+                            cfg.sounds,
+                        );
+                    } else {
+                        if !silent {
+                            diag::log(&format!(
+                                "recording held {voiced} ms of speech, too brief to transcribe"
+                            ));
+                        }
+                        fail(app, "No speech heard", cfg.sounds);
+                    }
+                    return;
+                }
             }
-            show_overlay(app, "transcribing", "Transcribing", None);
+            let label = if lost {
+                "Microphone lost. Transcribing what was heard"
+            } else {
+                "Transcribing"
+            };
+            show_overlay(app, "transcribing", label, None);
             let job = Job::Transcribe {
                 pcm: rec.samples_16k,
                 opts: transcribe_opts(&cfg),
@@ -1302,11 +1327,12 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64) {
         .unwrap_or("-")
         .to_string();
     let result = result.map(|t| {
-        if cfg.smart_format {
+        let tidied = if cfg.smart_format {
             crate::format::tidy_for(&t, english_output(&cfg))
         } else {
             t
-        }
+        };
+        crate::format::apply_replacements(&tidied, &cfg.word_replacements)
     });
     let text = match result {
         // A transcript of only fillers or punctuation is nothing to paste.
@@ -1326,9 +1352,14 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64) {
     } else {
         None
     };
-    if let Err(e) = clipboard::write_private(&text) {
+    if let Err(e) = clipboard::write_private_retrying(&text) {
         diag::log(&format!("clipboard write failed: {e}"));
-        return fail(app, &format!("Clipboard unavailable: {e}"), cfg.sounds);
+        // The words are already transcribed; History is the only place left to keep them.
+        let saved = record(&cfg, &model, &text, duration_ms, true);
+        if saved {
+            let _ = app.emit("history-changed", ());
+        }
+        return fail(app, copy_failed_label(saved), cfg.sounds);
     }
     let mut pasted = !cfg.paste;
     let mut elevated_target = false;
@@ -1396,9 +1427,10 @@ fn unpasted_label(elevated_target: bool, windows: bool) -> &'static str {
     }
 }
 
-fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) {
+/// True when the entry reached the history file.
+fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) -> bool {
     if !cfg.save_history {
-        return;
+        return false;
     }
     let entry = history::Entry {
         id: 0,
@@ -1408,7 +1440,15 @@ fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) {
         model: model.to_string(),
         ok,
     };
-    let _ = history::append(&paths::history_path(), &entry);
+    history::append(&paths::history_path(), &entry).is_ok()
+}
+
+fn copy_failed_label(saved_in_history: bool) -> &'static str {
+    if saved_in_history {
+        "Copy failed. Text saved in History"
+    } else {
+        "Copy failed. Dictate again"
+    }
 }
 
 pub fn model_name(id: ModelId) -> &'static str {
@@ -1540,8 +1580,11 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                 }
                 Job::Partial { pcm, opts, session } => {
                     let skip = shared(&app).final_pending.load(Ordering::SeqCst);
+                    let vocabulary = shared(&app).config().vocabulary;
                     let text = match (skip, engine.as_ref()) {
-                        (false, Some(e)) => e.transcribe_preview(&pcm, &opts).ok(),
+                        (false, Some(e)) => {
+                            transcribe_with_words(e, &pcm, &opts, &vocabulary, true).ok()
+                        }
                         _ => None,
                     };
                     let ctrl = lock(&shared(&app).ctrl).clone();
@@ -1559,8 +1602,9 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     if !learn {
                         mine = crate::notes::myvoice::Profile::default();
                     }
+                    let vocabulary = shared(&app).config().vocabulary;
                     let result = match engine.as_ref() {
-                        Some(e) => e.transcribe(&pcm, &opts),
+                        Some(e) => transcribe_with_words(e, &pcm, &opts, &vocabulary, false),
                         None => {
                             Err("No model loaded yet. Open local-stt to download one.".to_string())
                         }
@@ -1657,6 +1701,35 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
             }
         }
     });
+}
+
+/// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is dropped.
+fn transcribe_with_words(
+    engine: &Engine,
+    pcm: &[f32],
+    opts: &Opts,
+    vocabulary: &[String],
+    preview: bool,
+) -> Result<String, String> {
+    let prompt = crate::format::vocabulary_prompt(vocabulary);
+    let result = match (prompt.as_deref(), preview) {
+        (Some(hint), false) => engine.transcribe_hinted(pcm, opts, hint),
+        (Some(hint), true) => engine.transcribe_preview_hinted(pcm, opts, hint),
+        (None, false) => engine.transcribe(pcm, opts),
+        (None, true) => engine.transcribe_preview(pcm, opts),
+    };
+    let echoed = match (&result, prompt.as_deref()) {
+        (Ok(text), Some(hint)) => crate::format::echoes_prompt(text, hint),
+        _ => false,
+    };
+    if !echoed {
+        return result;
+    }
+    // Previews run every second; only the final pass is worth a log line.
+    if !preview {
+        diag::log("transcript only repeated the words list, dropped");
+    }
+    Ok(String::new())
 }
 
 // Re-checks the pinned checksum once per run, so a damaged or swapped file is never parsed.
@@ -1817,6 +1890,15 @@ mod tests {
         assert!(restore_after(true, true));
         assert!(!restore_after(true, false));
         assert!(!restore_after(false, true));
+    }
+
+    #[test]
+    fn copy_failed_label_says_only_what_happened() {
+        assert_eq!(
+            copy_failed_label(true),
+            "Copy failed. Text saved in History"
+        );
+        assert_eq!(copy_failed_label(false), "Copy failed. Dictate again");
     }
 
     #[test]

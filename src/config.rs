@@ -33,6 +33,14 @@ pub struct OverlayPos {
     pub y: f64,
 }
 
+/// One "heard -> write" rule of the words list; matched case-insensitively as whole words.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct WordReplacement {
+    pub from: String,
+    pub to: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -88,6 +96,12 @@ pub struct Config {
     pub speaking_border: bool,
     /// Runs speech on the GPU when there is one (Windows: Vulkan); off is the way out of a GPU driver crash.
     pub use_gpu: bool,
+    /// Words fixed after every dictation; user text, never logged or put in a report.
+    #[serde(default)]
+    pub word_replacements: Vec<WordReplacement>,
+    /// Names and terms given to Whisper as spelling hints; user text, never logged or put in a report.
+    #[serde(default)]
+    pub vocabulary: Vec<String>,
 }
 
 impl Default for Config {
@@ -126,6 +140,8 @@ impl Default for Config {
             detect_calls: true,
             speaking_border: false,
             use_gpu: true,
+            word_replacements: Vec::new(),
+            vocabulary: Vec::new(),
         }
     }
 }
@@ -183,6 +199,42 @@ fn parse_fields(parsed: Map<String, Value>) -> (Config, bool) {
 }
 
 pub const MAX_NAME_CHARS: usize = 60;
+pub const MAX_WORD_ENTRIES: usize = 200;
+pub const MAX_WORD_CHARS: usize = 100;
+
+fn word_fits(raw: &str, allow_newline: bool) -> bool {
+    raw.chars().count() <= MAX_WORD_CHARS
+        && !raw
+            .chars()
+            .any(|c| c.is_control() && !(allow_newline && c == '\n'))
+}
+
+/// The words lists a hand-edited or UI-sent config may hold: trimmed, no empty or oversized entries, no repeats, 200 at most.
+pub fn clean_word_lists(cfg: &mut Config) {
+    let mut seen = std::collections::HashSet::new();
+    let rules = std::mem::take(&mut cfg.word_replacements);
+    for rule in rules {
+        let from = rule.from.trim().to_string();
+        // A replacement may hold a line break (a snippet); the heard side may not.
+        let fits = !from.is_empty() && word_fits(&from, false) && word_fits(&rule.to, true);
+        if fits
+            && seen.insert(from.to_lowercase())
+            && cfg.word_replacements.len() < MAX_WORD_ENTRIES
+        {
+            cfg.word_replacements
+                .push(WordReplacement { from, to: rule.to });
+        }
+    }
+    seen.clear();
+    let words = std::mem::take(&mut cfg.vocabulary);
+    for word in words {
+        let word = word.trim().to_string();
+        let fits = !word.is_empty() && word_fits(&word, false);
+        if fits && seen.insert(word.to_lowercase()) && cfg.vocabulary.len() < MAX_WORD_ENTRIES {
+            cfg.vocabulary.push(word);
+        }
+    }
+}
 
 /// A name as typed: trimmed, empty means none, at most 60 characters and no control characters.
 pub fn clean_name(raw: &str) -> Result<Option<String>, String> {
@@ -221,6 +273,7 @@ pub fn load(path: &Path) -> Config {
     if let Some(raw) = cfg.user_name.take() {
         cfg.user_name = clean_name(&raw).ok().flatten();
     }
+    clean_word_lists(&mut cfg);
     if crate::hotkey::validate(&cfg.hotkey).is_err() {
         cfg.hotkey = crate::hotkey::default_combo();
         repaired = true;
@@ -302,6 +355,123 @@ mod tests {
         assert!(clean_name("Ann\u{7}").is_err());
         assert!(clean_name("Ann\nLee").is_err());
     }
+    #[test]
+    fn words_lists_start_empty_and_an_older_config_loads() {
+        let c = Config::default();
+        assert!(c.word_replacements.is_empty() && c.vocabulary.is_empty());
+        let p = tmp("words-old");
+        std::fs::write(&p, r#"{"paste":false}"#).unwrap();
+        let c = load(&p);
+        assert!(c.word_replacements.is_empty() && c.vocabulary.is_empty());
+    }
+
+    #[test]
+    fn words_lists_round_trip_through_the_file() {
+        let p = tmp("words-rt");
+        let c = Config {
+            word_replacements: vec![WordReplacement {
+                from: "open ai".into(),
+                to: "OpenAI".into(),
+            }],
+            vocabulary: vec!["Kubernetes".into(), "Priya".into()],
+            ..Config::default()
+        };
+        save(&p, &c).unwrap();
+        assert_eq!(load(&p), c);
+        let json = std::fs::read_to_string(&p).unwrap();
+        assert!(json.contains(r#""word_replacements""#) && json.contains(r#""from": "open ai""#));
+        assert!(json.contains(r#""vocabulary""#));
+    }
+
+    #[test]
+    fn a_bad_words_list_falls_back_without_touching_other_settings() {
+        let p = tmp("words-bad");
+        std::fs::write(&p, r#"{"vocabulary":[1,2],"paste":false}"#).unwrap();
+        let c = load(&p);
+        assert!(c.vocabulary.is_empty());
+        assert!(!c.paste);
+    }
+
+    fn rule(from: &str, to: &str) -> WordReplacement {
+        WordReplacement {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    #[test]
+    fn replacements_are_trimmed_and_empty_or_oversized_entries_dropped() {
+        let mut c = Config {
+            word_replacements: vec![
+                rule("  open ai ", "OpenAI"),
+                rule("   ", "nothing"),
+                rule("", "nothing"),
+                rule(&"a".repeat(101), "too long"),
+                rule("ok", &"b".repeat(101)),
+                rule("bell\u{7}", "x"),
+                rule("my email", "me@example.com"),
+                rule("sign off", "Thanks,\nAvery"),
+                rule("gone", ""),
+            ],
+            ..Config::default()
+        };
+        clean_word_lists(&mut c);
+        let froms: Vec<&str> = c
+            .word_replacements
+            .iter()
+            .map(|r| r.from.as_str())
+            .collect();
+        assert_eq!(froms, ["open ai", "my email", "sign off", "gone"]);
+        assert_eq!(c.word_replacements[2].to, "Thanks,\nAvery");
+        assert_eq!(
+            c.word_replacements[3].to, "",
+            "an empty replacement deletes the heard words"
+        );
+    }
+
+    #[test]
+    fn a_hundred_character_entry_is_kept_and_repeats_are_dropped() {
+        let long = "a".repeat(100);
+        let mut c = Config {
+            word_replacements: vec![rule(&long, &long), rule("Dup", "1"), rule("dup", "2")],
+            vocabulary: vec![long.clone(), "Priya".into(), " priya ".into(), "".into()],
+            ..Config::default()
+        };
+        clean_word_lists(&mut c);
+        assert_eq!(c.word_replacements.len(), 2);
+        assert_eq!(
+            c.word_replacements[1].to, "1",
+            "the first of two repeats wins"
+        );
+        assert_eq!(c.vocabulary, vec![long, "Priya".to_string()]);
+    }
+
+    #[test]
+    fn each_list_stops_at_two_hundred_entries() {
+        let mut c = Config {
+            word_replacements: (0..250).map(|i| rule(&format!("w{i}"), "x")).collect(),
+            vocabulary: (0..250).map(|i| format!("term{i}")).collect(),
+            ..Config::default()
+        };
+        clean_word_lists(&mut c);
+        assert_eq!(c.word_replacements.len(), MAX_WORD_ENTRIES);
+        assert_eq!(c.vocabulary.len(), MAX_WORD_ENTRIES);
+        assert_eq!(c.vocabulary[199], "term199");
+    }
+
+    #[test]
+    fn loading_cleans_a_hand_edited_words_list() {
+        let p = tmp("words-edited");
+        std::fs::write(
+            &p,
+            r#"{"word_replacements":[{"from":" ","to":"x"},{"from":"kube","to":"Kubernetes"}],"vocabulary":["  ","Priya"]}"#,
+        )
+        .unwrap();
+        let c = load(&p);
+        assert_eq!(c.word_replacements, vec![rule("kube", "Kubernetes")]);
+        assert_eq!(c.vocabulary, vec!["Priya".to_string()]);
+    }
+
     #[test]
     fn roundtrip() {
         let p = tmp("rt");

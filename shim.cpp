@@ -1,8 +1,10 @@
 // Thin C ABI over whisper.cpp so Rust never touches its large params struct; C++ only to stop exceptions at the boundary.
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include "ggml-backend.h"
 #include "whisper.h"
 
@@ -76,7 +78,7 @@ extern "C" void * lstt_load(const char * path, int use_gpu) {
     }
 }
 
-extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int translate, const char * lang, int threads, int abortable, char * out, int out_len) {
+extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int translate, const char * lang, int threads, int abortable, const char * prompt, char * out, int out_len) {
     if (!ctx || !out || out_len <= 0) return -1;
     out[0] = '\0';
     if (n <= 0) return 0;
@@ -94,6 +96,21 @@ extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int transla
         p.no_timestamps = true;
         p.single_segment = false;
         p.suppress_blank = true;
+        // A spelling hint (the user's words list). Only its first quarter-context of tokens is used, so the
+        // carried hint leaves room for the text before it; whisper would otherwise keep the last tokens.
+        std::vector<whisper_token> hint;
+        if (prompt && prompt[0]) {
+            const int need = -whisper_tokenize(wc, prompt, nullptr, 0);
+            const int keep = std::min(need, whisper_n_text_ctx(wc) / 4);
+            if (keep > 0) {
+                hint.resize(static_cast<size_t>(need));
+                if (whisper_tokenize(wc, prompt, hint.data(), need) == need) {
+                    p.prompt_tokens = hint.data();
+                    p.prompt_n_tokens = keep;
+                    p.carry_initial_prompt = true;
+                }
+            }
+        }
         if (abortable) {
             p.abort_callback = lstt_should_abort;
             p.abort_callback_user_data = nullptr;
