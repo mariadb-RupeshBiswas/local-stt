@@ -793,7 +793,7 @@ mod tests {
             Some(200)
         );
         assert_eq!(
-            clean_query(Some("é".repeat(200)))
+            clean_query(Some("\u{e9}".repeat(200)))
                 .unwrap()
                 .map(|q| q.chars().count()),
             Some(200)

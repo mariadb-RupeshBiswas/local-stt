@@ -892,8 +892,13 @@ mod tests {
         assert!(!snippet("line one\nneedle two", "needle")
             .unwrap()
             .contains('\n'));
-        assert_eq!(snippet("ÄÖÜ straße", "äö").as_deref(), Some("ÄÖÜ straße"));
-        // "İ" lowercases to two characters, so positions shift; the match is still found.
-        assert!(snippet("İstanbul trip", "trip").unwrap().contains("trip"));
+        assert_eq!(
+            snippet("\u{c4}\u{d6}\u{dc} stra\u{df}e", "\u{e4}\u{f6}").as_deref(),
+            Some("\u{c4}\u{d6}\u{dc} stra\u{df}e")
+        );
+        // U+0130 lowercases to two characters, so positions shift; the match is still found.
+        assert!(snippet("\u{130}stanbul trip", "trip")
+            .unwrap()
+            .contains("trip"));
     }
 }
