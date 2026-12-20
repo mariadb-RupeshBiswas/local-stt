@@ -274,6 +274,15 @@ fn key_name(code: i64) -> &'static str {
         .map_or("Other", |(_, name)| name)
 }
 
+// The name hooks report for a key event; Esc is named only so the hook can hold it back while recording.
+fn event_key_name(code: i64) -> &'static str {
+    if code == KEY_ESCAPE {
+        super::ESCAPE_KEY
+    } else {
+        key_name(code)
+    }
+}
+
 /// Shortcuts set in System Settings > Keyboard > Keyboard Shortcuts, as (on, combo).
 pub(super) fn symbolic_overrides() -> Vec<(bool, Combo)> {
     let Some(home) = std::env::var_os("HOME") else {
@@ -410,7 +419,7 @@ struct Ctx {
 }
 
 impl Ctx {
-    // Returns true when the event should be dropped (only the hands-free key).
+    // Returns true when the event should be dropped (the hands-free key, and Esc while recording).
     fn handle(&mut self, event_type: u32, event: CGEventRef) -> bool {
         if event_type == EVENT_TAP_DISABLED_BY_TIMEOUT
             || event_type == EVENT_TAP_DISABLED_BY_USER_INPUT
@@ -423,7 +432,8 @@ impl Ctx {
         }
         let keycode = event_keycode(event);
         let state = self.keys.update(event_type, event_flags(event), keycode);
-        let key = matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP).then(|| key_name(keycode));
+        let key =
+            matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP).then(|| event_key_name(keycode));
         dispatch(&self.core, &self.tx, &state, key)
     }
 }
@@ -480,7 +490,7 @@ fn run(core: Arc<Mutex<Core>>, tx: Sender<HotkeyEvent>, ready: Sender<Result<usi
     crate::diag::log(if active {
         "keyboard tap: active"
     } else {
-        "keyboard tap: listen-only, so the hands-free key also reaches the focused app"
+        "keyboard tap: listen-only, so the hands-free key and Esc also reach the focused app"
     });
     let source = run_loop_source(tap);
     if source.is_null() {
@@ -662,6 +672,13 @@ mod tests {
         assert_eq!(key_name(0x7A), "F1");
         assert_eq!(key_name(0x5A), "F20");
         assert_eq!(key_name(0x7B), "Other");
+    }
+
+    #[test]
+    fn escape_is_named_for_events_but_not_in_the_combo_alphabet() {
+        assert_eq!(event_key_name(KEY_ESCAPE), "Escape");
+        assert_eq!(event_key_name(0x31), "Space");
+        assert_eq!(key_name(KEY_ESCAPE), "Other");
     }
 
     #[test]
