@@ -18,6 +18,8 @@
     "allow-open-summary-model-page",
     "allow-delete-summary-model",
     "allow-summarize-note",
+    "allow-cancel-download",
+    "allow-cancel-summary",
     "allow-get-history",
     "allow-clear-history",
     "allow-delete-history",

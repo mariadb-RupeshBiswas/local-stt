@@ -85,6 +85,21 @@ fn claim_with(dir: &Path, replaces: Option<u32>, running: fn(u32) -> bool) -> Cl
     }
 }
 
+/// True when another copy runs on this folder (it is asked to show its window); no lock is held afterwards.
+pub fn another_running(dir: &Path) -> bool {
+    another_running_with(dir, is_local_stt)
+}
+
+fn another_running_with(dir: &Path, running: fn(u32) -> bool) -> bool {
+    match claim_with(dir, None, running) {
+        Claim::Other => true,
+        Claim::Owner { lock, .. } => {
+            release(&lock);
+            false
+        }
+    }
+}
+
 pub fn release(lock: &Option<PathBuf>) {
     if let Some(path) = lock {
         let _ = std::fs::remove_file(path);
@@ -215,5 +230,22 @@ mod tests {
         std::fs::write(d.join(SHOW), b"").unwrap();
         assert!(take_show_request(&d));
         assert!(!take_show_request(&d));
+    }
+
+    #[test]
+    fn a_check_for_another_copy_never_leaves_a_lock_behind() {
+        let d = scratch("check");
+        assert!(!another_running_with(&d, always));
+        assert!(!d.join(LOCK).exists(), "no copy running, nothing taken");
+        std::fs::write(d.join(LOCK), "4242").unwrap();
+        assert!(another_running_with(&d, always));
+        assert!(d.join(LOCK).exists(), "the running copy keeps its lock");
+        std::fs::write(d.join(LOCK), "999999").unwrap();
+        assert!(
+            !another_running_with(&d, |_| false),
+            "a dead copy's lock is stale"
+        );
+        assert!(!d.join(LOCK).exists());
+        assert!(!another_running_with(&d.join("missing"), always));
     }
 }
