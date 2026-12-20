@@ -1580,8 +1580,11 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                 }
                 Job::Partial { pcm, opts, session } => {
                     let skip = shared(&app).final_pending.load(Ordering::SeqCst);
+                    let vocabulary = shared(&app).config().vocabulary;
                     let text = match (skip, engine.as_ref()) {
-                        (false, Some(e)) => e.transcribe_preview(&pcm, &opts).ok(),
+                        (false, Some(e)) => {
+                            transcribe_with_words(e, &pcm, &opts, &vocabulary, true).ok()
+                        }
                         _ => None,
                     };
                     let ctrl = lock(&shared(&app).ctrl).clone();
@@ -1599,8 +1602,9 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     if !learn {
                         mine = crate::notes::myvoice::Profile::default();
                     }
+                    let vocabulary = shared(&app).config().vocabulary;
                     let result = match engine.as_ref() {
-                        Some(e) => e.transcribe(&pcm, &opts),
+                        Some(e) => transcribe_with_words(e, &pcm, &opts, &vocabulary, false),
                         None => {
                             Err("No model loaded yet. Open local-stt to download one.".to_string())
                         }
@@ -1697,6 +1701,35 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
             }
         }
     });
+}
+
+/// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is dropped.
+fn transcribe_with_words(
+    engine: &Engine,
+    pcm: &[f32],
+    opts: &Opts,
+    vocabulary: &[String],
+    preview: bool,
+) -> Result<String, String> {
+    let prompt = crate::format::vocabulary_prompt(vocabulary);
+    let result = match (prompt.as_deref(), preview) {
+        (Some(hint), false) => engine.transcribe_hinted(pcm, opts, hint),
+        (Some(hint), true) => engine.transcribe_preview_hinted(pcm, opts, hint),
+        (None, false) => engine.transcribe(pcm, opts),
+        (None, true) => engine.transcribe_preview(pcm, opts),
+    };
+    let echoed = match (&result, prompt.as_deref()) {
+        (Ok(text), Some(hint)) => crate::format::echoes_prompt(text, hint),
+        _ => false,
+    };
+    if !echoed {
+        return result;
+    }
+    // Previews run every second; only the final pass is worth a log line.
+    if !preview {
+        diag::log("transcript only repeated the words list, dropped");
+    }
+    Ok(String::new())
 }
 
 // Re-checks the pinned checksum once per run, so a damaged or swapped file is never parsed.

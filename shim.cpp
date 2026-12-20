@@ -76,7 +76,7 @@ extern "C" void * lstt_load(const char * path, int use_gpu) {
     }
 }
 
-extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int translate, const char * lang, int threads, int abortable, char * out, int out_len) {
+extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int translate, const char * lang, int threads, int abortable, const char * prompt, char * out, int out_len) {
     if (!ctx || !out || out_len <= 0) return -1;
     out[0] = '\0';
     if (n <= 0) return 0;
@@ -94,6 +94,11 @@ extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int transla
         p.no_timestamps = true;
         p.single_segment = false;
         p.suppress_blank = true;
+        // A spelling hint (the user's words list); carried so every 30 s window of a long dictation sees it.
+        if (prompt && prompt[0]) {
+            p.initial_prompt = prompt;
+            p.carry_initial_prompt = true;
+        }
         if (abortable) {
             p.abort_callback = lstt_should_abort;
             p.abort_callback_user_data = nullptr;

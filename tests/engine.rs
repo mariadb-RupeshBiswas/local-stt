@@ -224,3 +224,64 @@ fn aborted_preview_stops_but_final_still_runs() {
     assert_eq!(preview, Err("preview stopped".to_string()));
     assert!(final_pass.unwrap().to_lowercase().contains("september"));
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_spelling_hint_keeps_the_transcript_intact() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    let pcm = speak_to_pcm(
+        "Please check the September billing numbers before the meeting tomorrow.",
+        None,
+    );
+    if !usable(&pcm) {
+        return;
+    }
+    let opts = Opts {
+        translate: true,
+        language: "auto".into(),
+        threads: 4,
+    };
+    let out = e
+        .transcribe_hinted(&pcm, &opts, "Kubernetes, Priyanka Patel, Zorblax")
+        .unwrap();
+    assert!(
+        out.to_lowercase().contains("september billing numbers"),
+        "hinted transcript {out:?}"
+    );
+    // The hint must not leak into a clip that does not mention it.
+    assert!(!out.to_lowercase().contains("zorblax"), "{out:?}");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_hinted_preview_stops_like_any_other_preview() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    let pcm = speak_to_pcm(
+        "Please check the September billing numbers before the meeting tomorrow.",
+        None,
+    );
+    if !usable(&pcm) {
+        return;
+    }
+    let opts = Opts {
+        translate: true,
+        language: "auto".into(),
+        threads: 4,
+    };
+    local_stt::engine::abort_previews(true);
+    let preview = e.transcribe_preview_hinted(&pcm, &opts, "Kubernetes");
+    local_stt::engine::abort_previews(false);
+    assert_eq!(preview, Err("preview stopped".to_string()));
+    let live = e
+        .transcribe_preview_hinted(&pcm, &opts, "Kubernetes")
+        .unwrap();
+    assert!(live.to_lowercase().contains("september"), "{live:?}");
+}
