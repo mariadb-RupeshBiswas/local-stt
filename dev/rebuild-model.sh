@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rebuilds one catalog model from OpenAI's own checkpoint and checks it against src/models.rs.
-# Usage: dev/rebuild-model.sh small|medium|large-v3 <empty work dir> <whisper-quantize binary>
+# Usage: dev/rebuild-model.sh base|small|medium|large-v3 <empty work dir> <whisper-quantize binary>
 set -eu
 model="$1"
 work="$2"
@@ -9,6 +9,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 # OpenAI's URLs carry the checkpoint's SHA-256; the assets come from openai/whisper at a fixed commit.
 case "$model" in
+  base)
+    pt_sha=ed3a0b6b1c0edf879ad9b11b1af5a0e6ab5db9205f891f668f8b0e6c6326e34e
+    file=ggml-base-q5_1.bin qtype=q5_1 stamp=1009
+    assets=55237228425e39828bbb964fd7bf774c9962eb67 ;;
   small)
     pt_sha=9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794
     file=ggml-small-q5_1.bin qtype=q5_1 stamp=1009

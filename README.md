@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="https://raw.githubusercontent.com/mariadb-RupeshBiswas/local-stt/main/icons/icon.png" alt="local-stt app icon" width="96" height="96">
+
 # local-stt
 
 **Free, private, offline speech-to-text for macOS and Windows.**
@@ -64,9 +66,9 @@ Every dictation is kept in a local history you can search and copy from. Click S
 | Internet | Once, to download the speech model | Once, to download the speech model |
 | Installer | [uv](https://docs.astral.sh/uv/getting-started/installation/) | [uv](https://docs.astral.sh/uv/getting-started/installation/) |
 
-**Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes (Mac) downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
+**Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
 
-**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it.
+**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `base`, `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it.
 
 > [!IMPORTANT]
 > **uv is the only thing you install yourself.** You do not need Python: if your computer has none, uv downloads its own copy the first time. Everything else, the speech model and the microphone and Accessibility permissions, is set up inside the app on first run.
@@ -201,6 +203,7 @@ local-stt checks your computer (memory, processor, graphics, free disk) and only
 
 | Model | Download | Good for | Needs |
 |---|---|---|---|
+| Whisper Base | 56 MB | Older or low-memory PCs; quicker, less accurate | 2 GB RAM |
 | Whisper Small (default) | 181 MB | Everyday dictation on any modern laptop | 4 GB RAM |
 | Whisper Medium | 514 MB | Better accuracy, accents, noisy rooms | 8 GB RAM, Apple Silicon or 8+ CPU threads |
 | Whisper Large v3 | 1.0 GB | Best accuracy | 16 GB RAM and Apple Silicon |
@@ -224,7 +227,7 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 
 - **Indian and South Asian languages:** Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Assamese, Nepali, Sindhi, Sanskrit and Sinhala.
 - **Also:** English, Chinese, Spanish, French, German, Arabic, Japanese, Korean, Portuguese, Russian, Indonesian, Swahili and more. The full list is under Settings > **Spoken language**, which detects the language by itself unless you pick one.
-- **Every model speaks every language.** Whisper Small, Medium and Large v3 all handle all 99; the larger models are more accurate, especially for languages with less training data.
+- **Every model speaks every language.** Whisper Base, Small, Medium and Large v3 all handle all 99; the larger models are more accurate, especially for languages with less training data.
 - **Translation goes into English only.** That is how Whisper is built.
 
 > [!NOTE]

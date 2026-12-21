@@ -423,6 +423,8 @@
         summaries: params.get("summaries") === "on" || params.get("summary") === "granite", echo_cancellation: true, detect_calls: true, speaking_border: false, use_gpu: true
       },
       models: [
+        { id: "base", label: "Base", size_mb: 56, supported: true, recommended: false, downloaded: false, reasons: [],
+          sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898" },
         // a fresh install has nothing on disk and Small recommended; ?downloaded=1 keeps it on disk
         { id: "small", label: "Small", size_mb: 181, supported: true, recommended: onboarding, downloaded: !onboarding || params.get("downloaded") === "1", reasons: [],
           sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb" },

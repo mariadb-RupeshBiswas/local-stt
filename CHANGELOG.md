@@ -6,6 +6,13 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Whisper Base (56 MB), a smaller model for older or low-memory PCs: it needs 2 GB RAM and runs
+  faster on a slow processor, at some cost in accuracy. Pick it in the Model tab or with
+  `local-stt fetch-model base`.
+- The app icon at the top of the README.
+
 ## [0.15.0] - 2026-12-21
 
 ### Added
