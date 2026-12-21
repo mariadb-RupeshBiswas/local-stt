@@ -519,6 +519,7 @@
       S.summaryDownloading = typeof state.summaryDownloading === "string" ? state.summaryDownloading : null;
       S.summarizing = typeof state.summarizing === "string" ? state.summarizing : null;
       S.autostartEnabled = typeof state.autostartEnabled === "boolean" ? state.autostartEnabled : null;
+      S.livePaused = state.livePaused === true;
       S.accessibility = typeof state.accessibility === "boolean" ? state.accessibility : null;
       S.fnKeyConflict = typeof state.fnKeyConflict === "boolean" ? state.fnKeyConflict : null;
       if (S.fnKeyConflict !== true) S.fnConflictHidden = false; // fixed, so a later relapse shows the banner again
@@ -3000,7 +3001,9 @@
           onChange: function (v) { patchConfig({ show_overlay: v }); }
         }))),
         settingRow("Live transcription", function () {
-          return cfg().show_overlay === false ? "Needs the overlay. Turn on Show overlay to use it." : "Shows your words above the pill while you speak.";
+          if (cfg().show_overlay === false) return "Needs the overlay. Turn on Show overlay to use it.";
+          if (S.livePaused && cfg().live_transcription) return "Paused: this computer is too slow for live text without delaying the paste. A smaller model, such as Base, may bring it back.";
+          return "Shows your words above the pill while you speak.";
         }, addSync(toggle({
           label: "Live transcription",
           value: function () { return cfg().live_transcription; },
@@ -4308,6 +4311,11 @@
     });
 
     // the app re-checks the system's own shortcuts every half minute and says when the list changes
+    // the app pauses live text when passes here are slower than its cadence, and says so under the setting
+    subscribe("live-paused", function () {
+      reloadState();
+    });
+
     subscribe("shortcut-clashes", function () {
       reloadState();
     });

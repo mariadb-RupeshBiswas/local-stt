@@ -13,6 +13,13 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `local-stt fetch-model base`.
 - The app icon at the top of the README.
 
+### Changed
+
+- Live text pauses on computers where speech runs slower than the live-text cadence (mostly
+  older PCs with no usable GPU), so the pasted text no longer waits for a preview to finish.
+  Settings says when it is paused, and it comes back once dictation is fast enough, for example
+  with Whisper Base. A computer with a usable GPU keeps live text from the start.
+
 ## [0.15.0] - 2026-12-21
 
 ### Added

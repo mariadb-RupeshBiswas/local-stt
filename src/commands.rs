@@ -53,6 +53,7 @@ pub async fn get_state(app: AppHandle, state: State<'_, Arc<Shared>>) -> Result<
         "summaryDownloading": *lock(&state.summary_downloading),
         "summarizing": lock(&state.summarizing).clone(),
         "autostartEnabled": autostart::is_enabled(),
+        "livePaused": state.previews_paused.load(std::sync::atomic::Ordering::SeqCst),
     }))
 }
 

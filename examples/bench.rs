@@ -21,21 +21,32 @@ fn sample_pcm() -> Vec<f32> {
     pcm
 }
 
-fn median_ms(engine: &Engine, pcm: &[f32], threads: u32) -> u128 {
+fn median_ms(engine: &Engine, pcm: &[f32], threads: u32) -> (u128, usize, String) {
     let opts = Opts {
         translate: false,
         language: "en".into(),
         threads,
     };
-    engine.transcribe(pcm, &opts).expect("warm-up run failed");
+    let chars = engine
+        .transcribe(pcm, &opts)
+        .expect("warm-up run failed")
+        .chars()
+        .count();
     let mut times = Vec::new();
+    let cpu_before = local_stt::power::cpu_time();
+    let started = Instant::now();
     for _ in 0..RUNS {
         let start = Instant::now();
         engine.transcribe(pcm, &opts).expect("timed run failed");
         times.push(start.elapsed().as_millis());
     }
+    // An empty transcript or few busy cores would make the timing meaningless.
+    let busy = cpu_before
+        .zip(local_stt::power::cpu_time())
+        .and_then(|(a, b)| local_stt::power::cores_busy(b.saturating_sub(a), started.elapsed()))
+        .map_or_else(|| "-".to_string(), |c| format!("{c:.1}"));
     times.sort_unstable();
-    times[RUNS / 2]
+    (times[RUNS / 2], chars, busy)
 }
 
 // Time from abort_previews(true) to the preview returning: what a final pass waits on.
@@ -65,6 +76,13 @@ fn preview_stop_ms(engine: &Engine, pcm: &[f32], threads: u32) -> u128 {
 fn main() {
     let models = std::env::var("LOCAL_STT_BENCH_MODELS").expect("set LOCAL_STT_BENCH_MODELS");
     let pcm = sample_pcm();
+    // The app opts out of Windows power throttling; the bench must match it.
+    let _ = local_stt::power::stay_fast();
+    println!("bench: system {}", local_stt::engine::system_info());
+    println!(
+        "bench: gpu {}",
+        local_stt::engine::gpu_device().unwrap_or_else(|| "-".into())
+    );
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get() as u32);
     let mut counts = vec![2, logical / 2, logical.min(8)];
     counts.retain(|&n| n >= 1);
@@ -81,9 +99,9 @@ fn main() {
             .to_string_lossy();
         let engine = Engine::load(std::path::Path::new(model)).expect("model did not load");
         for &threads in &counts {
-            let ms = median_ms(&engine, &pcm, threads);
+            let (ms, chars, busy) = median_ms(&engine, &pcm, threads);
             let stop = preview_stop_ms(&engine, &pcm, threads);
-            println!("bench: {name} threads={threads} transcribe_ms={ms} preview_stop_ms={stop}");
+            println!("bench: {name} threads={threads} transcribe_ms={ms} chars={chars} cores_busy={busy} preview_stop_ms={stop}");
         }
     }
 }

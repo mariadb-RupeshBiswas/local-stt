@@ -457,6 +457,7 @@
       demo: params.get("demo") === "1",
       downloading: params.get("downloading") || null,
       autostartEnabled: false,
+      livePaused: params.get("livepaused") === "1",
       inputs: params.get("inputs") === "none" ? [] : ["MacBook Air Microphone", "USB Audio Device"],
       version: params.get("version") || "0.1.0",
       platform: platform,
