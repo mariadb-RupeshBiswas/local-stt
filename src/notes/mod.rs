@@ -388,7 +388,7 @@ fn list_matching(needle: Option<&str>) -> Vec<Listed> {
         .filter_map(|n| {
             // A line cut in two segments is not matched across the cut; the next pause is a new line anyway.
             let snippet = needle.and_then(|q| n.segments.iter().find_map(|s| snippet(&s.text, q)));
-            let title_hit = needle.is_some_and(|q| n.title.to_lowercase().contains(q));
+            let title_hit = needle.is_some_and(|q| label_hit(&n, q));
             if needle.is_some() && snippet.is_none() && !title_hit {
                 return None;
             }
@@ -410,6 +410,20 @@ fn list_matching(needle: Option<&str>) -> Vec<Listed> {
         .collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     rows
+}
+
+// What the list shows as the title (ui noteTitle), minus the time: "Zoom call" or "Note" when untitled.
+fn label_hit(n: &Note, needle: &str) -> bool {
+    let source = n.source.as_deref().unwrap_or("").to_lowercase();
+    if !n.title.is_empty() {
+        return n.title.to_lowercase().contains(needle) || source.contains(needle);
+    }
+    let label = if source.is_empty() {
+        "note".to_string()
+    } else {
+        format!("{source} call")
+    };
+    label.contains(needle)
 }
 
 const SNIPPET_CHARS: usize = 120;
@@ -869,6 +883,27 @@ mod tests {
         let json = serde_json::to_value(&rows[0]).unwrap();
         assert!(json.get("snippet").is_none(), "absent, not null");
         assert!(search("zzz").is_empty());
+    }
+
+    #[test]
+    fn search_finds_an_untitled_note_by_the_label_the_list_shows() {
+        let zoom = header("00000000000000b1", 1);
+        assert!(label_hit(&zoom, "zoom"));
+        assert!(label_hit(&zoom, "zoom call"));
+        assert!(label_hit(&zoom, "call"));
+        assert!(!label_hit(&zoom, "note"), "the list says call, not note");
+        let mut plain = header("00000000000000b2", 2);
+        plain.source = None;
+        assert!(label_hit(&plain, "note"));
+        assert!(!label_hit(&plain, "call"));
+        let mut titled = header("00000000000000b3", 3);
+        titled.title = "Weekly sync".into();
+        assert!(label_hit(&titled, "weekly"));
+        assert!(label_hit(&titled, "zoom"));
+        assert!(
+            !label_hit(&titled, "call"),
+            "a titled note shows its title only"
+        );
     }
 
     #[test]
