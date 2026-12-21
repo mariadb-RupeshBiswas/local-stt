@@ -64,6 +64,10 @@ Every dictation is kept in a local history you can search and copy from. Click S
 | Internet | Once, to download the speech model | Once, to download the speech model |
 | Installer | [uv](https://docs.astral.sh/uv/getting-started/installation/) | [uv](https://docs.astral.sh/uv/getting-started/installation/) |
 
+**Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes (Mac) downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
+
+**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it.
+
 > [!IMPORTANT]
 > **uv is the only thing you install yourself.** You do not need Python: if your computer has none, uv downloads its own copy the first time. Everything else, the speech model and the microphone and Accessibility permissions, is set up inside the app on first run.
 
@@ -106,6 +110,8 @@ local-stt --autostart on     # start it when you log in
 uvx local-stt demo           # a 30-second tour with sample data; nothing is recorded or pasted
 local-stt --help             # every command
 ```
+
+If your terminal says `local-stt` was not found, its folder (`~/.local/bin`, or `%USERPROFILE%\.local\bin` on Windows) is not on your PATH. Put `uvx` in front instead (`uvx local-stt --help`), or add that folder to your PATH.
 
 Started from a terminal, local-stt runs as its own app, not as part of the terminal: you can close the terminal, and macOS asks for permissions in local-stt's name. On first start it downloads the default speech model (181 MB, checked against a pinned SHA-256 checksum) and puts a microphone icon in your menu bar or system tray. **Settings > General > Install** does the same as `install`, and turning on **Start at login** installs it first if needed.
 
@@ -293,6 +299,8 @@ On macOS, releases are signed with local-stt's own certificate, so an update fro
 ```bash
 local-stt uninstall          # removes the app, the terminal command and the login item
 ```
+
+If your terminal says `local-stt` was not found, run `uvx local-stt uninstall` instead. Quit local-stt from the menu bar or tray first: uninstall will not run while it is open.
 
 Your settings, history and models live in `~/Library/Application Support/local-stt` (macOS) or `%LOCALAPPDATA%\local-stt` (Windows, `C:\Users\<you>\AppData\Local\local-stt`). Delete that folder to remove everything.
 

@@ -46,6 +46,7 @@
       var scheme = payload && payload.theme;
       if (scheme === "light" || scheme === "dark") document.documentElement.setAttribute("data-scheme", scheme);
       else document.documentElement.removeAttribute("data-scheme");
+      box.classList.toggle("solid", !!(payload && payload.solid === true)); // Windows has no native glass to sit on
       box.hidden = false;
       paused = false;
       deadline = Date.now() + (payload && payload.showMs > 0 ? payload.showMs : 20000);

@@ -39,6 +39,10 @@ pub fn is_enabled() -> bool {
     platform::is_enabled()
 }
 
+// The install code keeps its Installed apps entry in the registry through the same reg.exe.
+#[cfg(windows)]
+pub(crate) use platform::reg;
+
 #[cfg(target_os = "macos")]
 mod platform {
     const LABEL: &str = "io.github.localstt";
@@ -96,7 +100,7 @@ mod platform {
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE: &str = "local-stt";
 
-    fn reg() -> std::path::PathBuf {
+    pub(crate) fn reg() -> std::path::PathBuf {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         std::path::PathBuf::from(root)
             .join("System32")

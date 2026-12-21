@@ -361,10 +361,12 @@ for (const dark of [false, true]) {
   check("copy restores its own name after 1 s", (await copy.getAttribute("aria-label")) === before, before);
 
   await page.fill("#panel-history .search-input", "zzzz");
+  await page.waitForTimeout(450); // Search waits 200 ms for a pause in typing
   check("no-match message has no quotes", (await page.locator("#panel-history .empty-body").textContent()) === "Nothing matches your search.");
   const clearBox = await page.locator("#panel-history .search-clear").boundingBox();
   check("search clear button is 28 pt", clearBox.width >= 28 && clearBox.height >= 28, clearBox);
   await page.fill("#panel-history .search-input", "");
+  await page.waitForTimeout(100);
 
   const more = page.locator("#panel-history .linklike:visible").first();
   const moreBox = await more.boundingBox();
@@ -450,7 +452,7 @@ for (const dark of [false, true]) {
   await page.keyboard.press("Meta+a");
   check("Cmd+A picks every row shown", (await count()) === total + " selected");
   await page.fill("#panel-history .search-input", "domain");
-  await page.waitForTimeout(100);
+  await page.waitForTimeout(450);
   check("search drops picks it hides, so Delete never removes unseen rows", (await count()) === "1 selected");
   await page.fill("#panel-history .search-input", "");
   await page.waitForTimeout(100);
@@ -2325,6 +2327,468 @@ for (const dark of [false, true]) {
   await obBtn(page, "Use Recommended Settings").click();
   await obChoose(page);
   check("setup has no Fn key card when Fn is free", (await page.locator('.ob-perm[data-perm="fnkey"]').count()) === 0);
+  await ctx.close();
+}
+
+// ---------- Cancel, Stop, search, focus, Words, toast, High Contrast ----------
+const said = (page) => page.locator(".sr-only[role=status]").textContent();
+const focusKey = (page) => page.evaluate(() => (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.focus) || "");
+const searchLog = (page) => page.evaluate(() => window.__search.slice());
+const STOPPED = "Download stopped. It resumes where it left off.";
+
+// Cancel on a speech model download
+{
+  const { page, ctx, errors } = await open("?view=main&tab=model&scheme=light&dlms=400");
+  const med = page.locator("#panel-model .speech-list .mrow", { hasText: "Medium" });
+  await med.locator(".mrow-head button").click();
+  await page.locator("dialog.dlg .btn-action").click();
+  await page.waitForTimeout(700);
+  const stop = med.locator(".stop-dl");
+  const box = await stop.boundingBox();
+  check("a running speech download has a quiet Cancel beside its bar, outside the row head",
+    (await stop.count()) === 1 && (await stop.textContent()) === "Cancel" && (await stop.getAttribute("aria-label")) === "Cancel download of Medium"
+    && (await med.locator(".mrow-head .stop-dl").count()) === 0 && (await stop.evaluate((b) => !!b.closest(".progress-bar-row"))) && (await stop.evaluate((b) => b.classList.contains("btn-quiet"))) && box.height >= 28, box);
+  await page.evaluate(() => { window.__cancelError = "The app could not stop it."; });
+  await stop.click();
+  await page.waitForTimeout(300);
+  check("a Cancel the app refuses says so and the download carries on",
+    (await page.locator(".toast").textContent()).startsWith("Couldn't stop the download: ") && (await stop.textContent()) === "Cancel" && (await stop.getAttribute("aria-disabled")) === null && (await med.locator("[role=progressbar]").count()) === 1);
+  await page.evaluate(() => { window.__cancelError = ""; });
+  await stop.click();
+  await page.waitForTimeout(80);
+  check("while it stops the button reads Stopping... and stays focusable", (await stop.count() === 0) || ((await stop.textContent()) === "Stopping..." && (await stop.getAttribute("aria-disabled")) === "true"));
+  await page.waitForTimeout(400);
+  const log = await calls(page);
+  check("Cancel asks the app to stop every download", log.filter((c) => c === "cancel_download").length === 2, log);
+  check("a stopped download is a neutral note, not an error", (await med.locator(".model-error").count()) === 0 && (await med.locator("[role=alert]").count()) === 0 && (await med.locator(".model-note").textContent()) === STOPPED);
+  check("the stopped download is announced and offers Download again", (await said(page)) === STOPPED && (await med.locator(".mrow-head button").textContent()) === "Download 514 MB" && (await med.locator("[role=progressbar]").count()) === 0);
+  check("focus moves to the row's Download button, not to the page", (await focusKey(page)) === "act-medium", await focusKey(page));
+  check("a stopped download keeps the old model active", (await page.locator("#panel-model .speech-list .mrow", { hasText: "Small" }).locator(".pill-active").count()) === 1);
+  await med.locator(".mrow-head button").click();
+  await page.locator("dialog.dlg .btn-action").click();
+  await page.waitForTimeout(500);
+  check("starting again clears the stopped note", (await med.locator(".model-note").count()) === 0 && (await med.locator("[role=progressbar]").count()) === 1);
+  check("no page errors (cancel download)", errors.length === 0, errors);
+  await ctx.close();
+}
+
+// Cancel on a summary model download
+{
+  const { page, ctx } = await open("?view=main&tab=model&scheme=light&dlms=400");
+  const row = page.locator("#panel-model .summary-list .mrow", { hasText: "Granite" });
+  await row.locator(".btn-action").click();
+  await page.waitForTimeout(250);
+  await page.locator("dialog.dlg .btn-action").click();
+  await page.waitForTimeout(700);
+  const stop = row.locator(".stop-dl");
+  check("a summary model download has its own Cancel", (await stop.count()) === 1 && (await stop.getAttribute("aria-label")).startsWith("Cancel download of Granite"));
+  await stop.click();
+  await page.waitForTimeout(500);
+  check("stopping a summary download shows the neutral note and Download again", (await row.locator(".model-note").textContent()) === STOPPED && (await row.locator(".model-error").count()) === 0 && (await row.locator(".btn-action").textContent()).startsWith("Download") && (await focusKey(page)).startsWith("act-"));
+  await ctx.close();
+}
+
+// model-done repaints only the Model panel
+{
+  const { page, ctx, errors } = await open("?view=main&tab=model&scheme=light&dlms=60", { tall: true });
+  await page.evaluate(() => {
+    document.querySelector("#panel-settings .srow").__marker = "kept";
+    document.querySelector("#panel-history .hrow, #panel-history .empty").__marker = "kept";
+  });
+  const name = page.locator("#panel-settings .srow", { has: page.locator(".srow-title", { hasText: /^Your name$/ }) }).locator("input");
+  const med = page.locator("#panel-model .speech-list .mrow", { hasText: "Medium" });
+  await med.locator(".mrow-head button").click();
+  await page.locator("dialog.dlg .btn-action").click();
+  await page.locator("#tab-settings").click();
+  await name.fill("Ada"); // typing in Settings while the download finishes
+  await page.waitForTimeout(2600);
+  const after = await page.evaluate(() => ({
+    settings: document.querySelector("#panel-settings .srow").__marker || "",
+    history: (document.querySelector("#panel-history .hrow, #panel-history .empty") || {}).__marker || "",
+  }));
+  check("a finished download repaints only the Model panel, Settings and History keep their nodes", after.settings === "kept" && after.history === "kept", after);
+  check("what was typed in Settings, and its focus, survive a download finishing", (await name.inputValue()) === "Ada" && (await name.evaluate((el) => el === document.activeElement)));
+  await page.locator("#tab-model").click();
+  check("the Model panel shows the finished download", (await med.locator(".pill-active").count()) === 1);
+  check("no page errors (model-done)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=model&scheme=light&dlms=60&summaries=on");
+  const sw = page.getByRole("switch", { name: "Summaries" });
+  await page.locator("#panel-model .summary-list .mrow", { hasText: "Granite" }).locator(".btn-action").click();
+  await page.waitForTimeout(250);
+  await page.locator("dialog.dlg .btn-action").click();
+  await sw.focus();
+  await page.waitForTimeout(1500);
+  check("a summary model finishing keeps focus on the Summaries switch", (await focusKey(page)) === "summaries" && (await sw.getAttribute("aria-checked")) === "true", await focusKey(page));
+  await ctx.close();
+}
+
+// Cancel in setup
+{
+  const { page, ctx } = await obOpen("&dlms=1500");
+  await obPrimary(page).click();
+  check("the setup download row is running", await waitRow(page, "download", "running", 8000));
+  const row = obRow(page, "download");
+  const stop = row.locator(".ob-stop");
+  check("the running setup download row has a Cancel", (await stop.isVisible()) && (await stop.textContent()) === "Cancel" && (await stop.getAttribute("aria-label")) === "Cancel the speech model download");
+  await stop.click();
+  check("Cancel in setup ends in a neutral Needs You row with Resume", (await waitRow(page, "download", "needs", 4000)) && (await row.locator(".ob-detail").textContent()) === STOPPED && (await row.locator(".ob-retry").textContent()) === "Resume" && (await row.locator(".ob-retry").isVisible()) && (await stop.isHidden()));
+  check("the stopped setup download is not shown as Failed", (await row.locator(".tag-red").count()) === 0 && (await calls(page)).includes("cancel_download"));
+  await row.locator(".ob-retry").click();
+  check("Resume asks for the model again", (await waitRow(page, "download", "running", 4000)) && (await calls(page)).filter((c) => c === "choose_model:small").length === 2, await calls(page));
+  await ctx.close();
+}
+
+// Stop on a summary
+{
+  const { page, ctx, errors } = await open("?view=main&tab=notes&scheme=light&summary=granite");
+  const panel = page.locator("#panel-notes");
+  await panel.locator(".nrow-open").first().click();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { window.__summaryMs = 1500; });
+  await panel.locator(".note-summary .btn-action").click();
+  await page.waitForTimeout(300);
+  const stop = panel.locator(".sum-busy-row .btn");
+  check("a summary being written has a Stop button next to its status", (await stop.textContent()) === "Stop" && (await panel.locator(".sum-busy-row .sum-busy").count()) === 1 && (await focusKey(page)) === "stop-summary");
+  await stop.click();
+  await page.waitForTimeout(500);
+  check("Stop asks the app to stop the summary", (await calls(page)).includes("cancel_summary"));
+  check("a stopped summary is a plain notice, not Couldn't summarize", (await page.locator(".toast").textContent()) === "Summary stopped." && (await panel.locator(".sum-busy").count()) === 0 && (await panel.locator(".note-summary .btn-action").textContent()) === "Summarize");
+  check("focus goes to Summarize after Stop", (await page.evaluate(() => document.activeElement.textContent)) === "Summarize");
+  check("no page errors (stop summary)", errors.length === 0, errors);
+  await ctx.close();
+}
+
+// History search goes to the app
+{
+  const { page, ctx, errors } = await open("?view=main&tab=history&scheme=light&history=many");
+  const input = page.locator("#panel-history .search-input");
+  check("History loads with no query", JSON.stringify((await searchLog(page))[0]) === JSON.stringify({ command: "get_history", query: null }), await searchLog(page));
+  check("the search box allows 200 characters, the app's limit", (await input.getAttribute("maxlength")) === "200");
+  check("a full History says it shows the newest 500 and that Search finds older ones", (await page.locator("#panel-history .history-cap").textContent()) === "Showing the newest 500. Search finds older ones.");
+  await input.pressSequentially("legacy ledger", { delay: 25 });
+  await page.waitForTimeout(500);
+  const sent = (await searchLog(page)).filter((c) => c.command === "get_history" && c.query !== null);
+  check("typing waits for a pause, then sends one query", sent.length === 1 && sent[0].query === "legacy ledger", sent);
+  check("results come from the app, including entries older than the newest 500", (await page.locator("#panel-history .hrow-text").count()) > 0 && (await page.locator("#panel-history .hrow-text").first().textContent()).includes("Archived legacy ledger note"));
+  check("the count is announced politely", (await said(page)) === "100 results.", await said(page));
+  check("the 500 footnote hides while searching", (await page.locator("#panel-history .history-cap").count()) === 0);
+  await input.fill("note 599");
+  await page.waitForTimeout(450);
+  check("a single match is announced as 1 result", (await said(page)) === "1 result.", await said(page));
+  await input.fill("zzzz");
+  await page.waitForTimeout(450);
+  check("no match says so and announces it", (await page.locator("#panel-history .empty-title").textContent()) === "No results" && (await said(page)) === "No results.");
+  await page.locator("#panel-history .search-clear").click();
+  await page.waitForTimeout(300);
+  check("clearing the search reloads with no query and brings the footnote back", (await searchLog(page)).slice(-1)[0].query === null && (await page.locator("#panel-history .history-cap").count()) === 1);
+  check("no page errors (history search)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=history&scheme=light");
+  check("a short History has no footnote", (await page.locator("#panel-history .history-cap").count()) === 0);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=history&scheme=light", { init: () => { window.__failHistory = true; } });
+  check("a History that cannot load says Couldn't load with the reason and Try Again", (await page.locator("#panel-history .empty-title").textContent()) === "Couldn't load" && (await page.locator("#panel-history .empty-body").textContent()) === "The history could not be read." && (await page.locator("#panel-history").getByRole("button", { name: "Try Again" }).isVisible()));
+  await page.evaluate(() => { window.__failHistory = false; });
+  await page.locator("#panel-history").getByRole("button", { name: "Try Again" }).click();
+  await page.waitForTimeout(300);
+  check("Try Again loads the list and puts focus in the search box", (await page.locator("#panel-history .hrow").count()) > 0 && (await page.evaluate(() => document.activeElement.className)) === "search-input");
+  await ctx.close();
+}
+
+// Notes search goes to the app
+{
+  const { page, ctx, errors } = await open("?view=main&tab=notes&scheme=light");
+  const panel = page.locator("#panel-notes");
+  const input = panel.getByRole("searchbox", { name: "Search notes" }).or(panel.locator("input[aria-label='Search notes']")).first();
+  check("Notes loads with no query", JSON.stringify((await searchLog(page)).filter((c) => c.command === "list_notes")[0]) === JSON.stringify({ command: "list_notes", query: null }), await searchLog(page));
+  check("with no query a row shows its first line and no snippet", (await panel.locator(".nrow-snippet").count()) === 0 && (await panel.locator(".nrow-first").count()) === 2);
+  await input.pressSequentially("breakdown", { delay: 25 });
+  await page.waitForTimeout(500);
+  const sent = (await searchLog(page)).filter((c) => c.command === "list_notes" && c.query !== null);
+  check("Notes sends one debounced query", sent.length === 1 && sent[0].query === "breakdown", sent);
+  check("a note found only by its transcript shows the snippet under the title", (await panel.locator(".nrow").count()) === 1 && (await panel.locator(".nrow-snippet").textContent()).includes("breakdown") && (await panel.locator(".nrow-first").count()) === 0);
+  check("the note count is announced", (await said(page)) === "1 result.", await said(page));
+  await input.fill("zzzz");
+  await page.waitForTimeout(450);
+  check("no match says so", (await panel.locator(".empty-title").textContent()) === "No results" && (await said(page)) === "No results.");
+  await input.fill("");
+  await page.waitForTimeout(450);
+  check("clearing brings every note back without snippets", (await panel.locator(".nrow").count()) === 2 && (await panel.locator(".nrow-snippet").count()) === 0 && (await searchLog(page)).slice(-1)[0].query === null);
+  // Back puts focus on the note's own row
+  await panel.locator(".nrow-open").first().click();
+  await page.waitForTimeout(300);
+  await panel.locator(".note-back").click();
+  await page.waitForTimeout(300);
+  check("Back from a note focuses that note's row", (await focusKey(page)) === "note-a1b2c3d4e5f60718", await focusKey(page));
+  await panel.locator(".nrow-open").first().click();
+  await page.waitForTimeout(300);
+  await panel.getByRole("button", { name: "Delete note" }).click();
+  await page.locator("dialog.dlg .btn-danger-solid").click();
+  await page.waitForTimeout(400);
+  check("deleting a note puts focus in the search box", (await page.evaluate(() => document.activeElement.getAttribute("aria-label"))) === "Search notes" && (await panel.locator(".nrow").count()) === 1);
+  check("no page errors (notes search)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=notes&scheme=light", { init: () => { window.__failNotes = true; } });
+  const panel = page.locator("#panel-notes");
+  check("Notes that cannot load says Couldn't load with the reason and Try Again", (await panel.locator(".empty-title").textContent()) === "Couldn't load" && (await panel.locator(".empty-body").textContent()) === "The notes could not be read." && (await panel.getByRole("button", { name: "Try Again" }).isVisible()));
+  await page.evaluate(() => { window.__failNotes = false; });
+  await panel.getByRole("button", { name: "Try Again" }).click();
+  await page.waitForTimeout(300);
+  check("Try Again loads the notes and focuses the search box", (await panel.locator(".nrow").count()) === 2 && (await page.evaluate(() => document.activeElement.getAttribute("aria-label"))) === "Search notes");
+  await ctx.close();
+}
+
+// Settings: Words
+{
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light&h=1200", { tall: true });
+  const panel = page.locator("#panel-settings");
+  const saves = () => page.evaluate(() => window.__cfg.filter((c) => c.startsWith("set_config:") && (c.includes("word_replacements") || c.includes("vocabulary"))));
+  const titles = await panel.locator(".group-title").allTextContents();
+  check("Settings has a Words section between Output and Overlay", titles.indexOf("Words") > titles.indexOf("Output") && titles.indexOf("Words") === titles.indexOf("Output") + 1, titles);
+  check("Words starts empty with Add Replacement and a Vocabulary box", (await panel.locator(".pair").count()) === 0 && (await panel.getByRole("button", { name: "Add Replacement" }).isEnabled()) && (await panel.getByRole("textbox", { name: "Vocabulary, one word or phrase per line" }).count()) === 1);
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  check("Add Replacement adds a labelled pair and focuses what you heard", (await panel.locator(".pair").count()) === 1 && (await panel.getByRole("textbox", { name: "Heard, replacement 1" }).count()) === 1 && (await panel.getByRole("textbox", { name: "Write instead, replacement 1" }).count()) === 1 && (await focusKey(page)) === "from-0");
+  check("each side is capped at 100 characters", (await panel.getByRole("textbox", { name: "Heard, replacement 1" }).getAttribute("maxlength")) === "100" && (await panel.getByRole("textbox", { name: "Write instead, replacement 1" }).getAttribute("maxlength")) === "100");
+  await panel.getByRole("textbox", { name: "Heard, replacement 1" }).fill("  gonna ");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(150);
+  check("a half-filled pair is not saved", (await saves()).length === 0, await saves());
+  await panel.getByRole("textbox", { name: "Write instead, replacement 1" }).fill("going to");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("a complete pair saves through set_config with the heard side trimmed", JSON.stringify(await saves()) === JSON.stringify(['set_config:{"word_replacements":[{"from":"gonna","to":"going to"}]}']), await saves());
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  await panel.getByRole("textbox", { name: "Heard, replacement 2" }).fill("<b>x</b>");
+  await panel.getByRole("textbox", { name: "Write instead, replacement 2" }).fill("<i>y</i>");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("pair text is kept as text, never as markup", (await panel.locator(".pairs b, .pairs i").count()) === 0 && (await saves()).slice(-1)[0] === 'set_config:{"word_replacements":[{"from":"gonna","to":"going to"},{"from":"<b>x</b>","to":"<i>y</i>"}]}', await saves());
+  await panel.getByRole("button", { name: "Remove replacement 1: gonna" }).click();
+  await page.waitForTimeout(250);
+  check("Remove deletes the pair, saves the rest and keeps focus in the list", (await saves()).slice(-1)[0] === 'set_config:{"word_replacements":[{"from":"<b>x</b>","to":"<i>y</i>"}]}' && (await panel.locator(".pair").count()) === 1 && (await focusKey(page)) === "rm-0", await saves());
+  await panel.getByRole("button", { name: "Remove replacement 1: <b>x</b>" }).click();
+  await page.waitForTimeout(250);
+  check("removing the last pair saves an empty list and focuses Add Replacement", (await saves()).slice(-1)[0] === 'set_config:{"word_replacements":[]}' && (await focusKey(page)) === "add");
+
+  const vocab = panel.getByRole("textbox", { name: "Vocabulary, one word or phrase per line" });
+  await vocab.fill("Kubernetes\n  Priya Shah  \n\nPostgreSQL");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("Vocabulary saves one entry per non-empty line, trimmed", (await saves()).slice(-1)[0] === 'set_config:{"vocabulary":["Kubernetes","Priya Shah","PostgreSQL"]}' && (await vocab.inputValue()) === "Kubernetes\nPriya Shah\nPostgreSQL", await saves());
+  const before = (await saves()).length;
+  await vocab.fill("x".repeat(101));
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(200);
+  const error = panel.locator(".words-edit .field-error");
+  check("a vocabulary line over 100 characters shows an alert and does not save", (await error.isVisible()) && (await error.getAttribute("role")) === "alert" && (await error.textContent()) === "Each line can be up to 100 characters." && (await saves()).length === before);
+  await vocab.fill(Array.from({ length: 201 }, (_, i) => "w" + i).join("\n"));
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(200);
+  check("more than 200 vocabulary lines shows an alert and does not save", (await error.textContent()) === "Keep it to 200 lines." && (await saves()).length === before);
+  await vocab.fill("Okay");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("fixing it clears the alert and saves", (await error.isHidden()) && (await saves()).slice(-1)[0] === 'set_config:{"vocabulary":["Okay"]}');
+  check("no page errors (words)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1200&words=1", { tall: true });
+  const panel = page.locator("#panel-settings");
+  const values = await panel.locator(".pair-input").evaluateAll((els) => els.map((e) => e.value));
+  check("saved replacements and vocabulary show on load", values.join("|") === "gonna|going to|my email|hi@example.test" && (await panel.getByRole("textbox", { name: "Vocabulary, one word or phrase per line" }).inputValue()) === "Kubernetes\nPriya Shah");
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1200&words=del", { tall: true });
+  const panel = page.locator("#panel-settings");
+  const saves = () => page.evaluate(() => window.__cfg.filter((c) => c.startsWith("set_config:") && c.includes("word_replacements")));
+  const values = await panel.locator(".pair-input").evaluateAll((els) => els.map((e) => e.value));
+  check("a saved delete rule shows with an empty Write side", values.join("|") === "gonna|going to|you know|", values);
+  check("a saved delete rule says it removes the words", (await panel.getByRole("textbox", { name: "Write instead, replacement 2" }).getAttribute("placeholder")) === "Removes these words");
+  await panel.getByRole("textbox", { name: "Write instead, replacement 1" }).fill("  going to  ");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("an unrelated edit keeps the saved delete rule and leaves the written side untrimmed", JSON.stringify(await saves()) === JSON.stringify(['set_config:{"word_replacements":[{"from":"gonna","to":"  going to  "},{"from":"you know","to":""}]}']), await saves());
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  await panel.getByRole("textbox", { name: "Heard, replacement 3" }).fill("um");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("Tab through an empty Write field does not save a delete rule", (await saves()).length === 1, await saves());
+  check("an unchosen row hints how to remove the words", (await panel.getByRole("textbox", { name: "Write instead, replacement 3" }).getAttribute("placeholder")) === "Leave empty, press Enter to remove");
+  await panel.getByRole("textbox", { name: "Write instead, replacement 3" }).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(250);
+  check("Enter in the row with Write empty saves the delete rule", (await saves()).slice(-1)[0] === 'set_config:{"word_replacements":[{"from":"gonna","to":"  going to  "},{"from":"you know","to":""},{"from":"um","to":""}]}' && (await saves()).length === 2, await saves());
+  check("a chosen delete row says it removes these words", (await panel.getByRole("textbox", { name: "Write instead, replacement 3" }).getAttribute("placeholder")) === "Removes these words");
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  await panel.getByRole("textbox", { name: "Heard, replacement 4" }).fill("er");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("x");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("typing then clearing Write saves the delete rule", (await saves()).slice(-1)[0] === 'set_config:{"word_replacements":[{"from":"gonna","to":"  going to  "},{"from":"you know","to":""},{"from":"um","to":""},{"from":"er","to":""}]}' && (await saves()).length === 3, await saves());
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  await panel.getByRole("textbox", { name: "Heard, replacement 5" }).fill("the");
+  await page.keyboard.press("Tab");
+  await page.getByRole("button", { name: "Remove replacement 5" }).click();
+  await page.waitForTimeout(250);
+  check("Remove while Write has focus saves no extra rule", (await saves()).length === 3 && (await panel.locator(".pair").count()) === 4, await saves());
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  await panel.getByRole("textbox", { name: "Write instead, replacement 5" }).fill("x");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(150);
+  check("a new row with nothing heard is never saved", (await saves()).length === 3, await saves());
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1200&words=200", { tall: true });
+  const panel = page.locator("#panel-settings");
+  check("at 200 replacements Add Replacement is off and says why", (await panel.locator(".pair").count()) === 200 && (await panel.getByRole("button", { name: "Add Replacement" }).isDisabled()) && (await panel.locator(".words-full").isVisible()) && (await panel.locator(".words-full").textContent()).includes("200"));
+  await ctx.close();
+}
+
+// toast: solid surface and Start note contrast
+for (const dark of [false, true]) {
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 60 }, colorScheme: dark ? "dark" : "light" });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("file://" + ROOT + "/ui/toast.html");
+  await page.evaluate(() => {
+    document.body.textContent = "";
+    window.__toast = window.mountToast(document.body, { core: { invoke: () => Promise.resolve() } });
+  });
+  const name = dark ? "dark" : "light";
+  await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light", solid: true }), dark);
+  const solid = await page.evaluate(() => {
+    const t = document.querySelector(".toast");
+    const cs = getComputedStyle(t);
+    const live = getComputedStyle(document.documentElement).getPropertyValue("--r-lg").trim();
+    return { cls: t.classList.contains("solid"), bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, token: live, shadow: cs.boxShadow };
+  });
+  check(name + ": a solid toast fills with the solid surface, the live card's radius and a 1 px edge", solid.cls && solid.bg !== "rgba(0, 0, 0, 0)" && solid.radius === solid.token && /inset/.test(solid.shadow) && /1px/.test(solid.shadow), solid);
+  await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light", solid: false }), dark);
+  check(name + ": solid false leaves the toast on the native glass", (await page.evaluate(() => !document.querySelector(".toast").classList.contains("solid") && getComputedStyle(document.querySelector(".toast")).backgroundColor === "rgba(0, 0, 0, 0)")));
+  await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light" }), dark);
+  check(name + ": a payload with no solid field is not solid", await page.evaluate(() => !document.querySelector(".toast").classList.contains("solid")));
+  await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light", solid: true }), dark);
+  const ratio = await page.evaluate(() => {
+    const parse = (c) => { const p = c.match(/rgba?\(([^)]+)\)/)[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p[3] === undefined ? 1 : p[3] }; };
+    const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
+    const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    const surface = parse(getComputedStyle(document.querySelector(".toast")).backgroundColor);
+    const cs = getComputedStyle(document.querySelector(".toast-start"));
+    const bg = over(parse(cs.backgroundColor), surface);
+    const fg = over(parse(cs.color), bg);
+    const l = [lum(fg), lum(bg)].sort((x, y) => y - x);
+    return +((l[0] + 0.05) / (l[1] + 0.05)).toFixed(2);
+  });
+  check(name + ": Start note passes 4.5:1 on the solid toast", ratio >= 4.5, ratio);
+  check("no page errors (toast solid, " + name + ")", errors.length === 0, errors);
+  await ctx.close();
+}
+
+// Windows High Contrast (forced colors)
+{
+  const media = [{ name: "forced-colors", value: "active" }];
+  const probeScript = () => {
+    const probe = document.createElement("div");
+    document.body.appendChild(probe);
+    const resolve = (kw) => { probe.style.color = kw; return getComputedStyle(probe).color; };
+    window.__sys = { ButtonText: resolve("ButtonText"), Highlight: resolve("Highlight"), HighlightText: resolve("HighlightText"), Canvas: resolve("Canvas"), CanvasText: resolve("CanvasText") };
+    probe.remove();
+    return window.__sys;
+  };
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light&h=1200", { tall: true, media });
+  const sys = await page.evaluate(probeScript);
+  check("forced colors is on in the harness", await page.evaluate(() => matchMedia("(forced-colors: active)").matches));
+  const look = await page.evaluate(() => {
+    const cs = (q) => getComputedStyle(document.querySelector(q));
+    const btn = cs("#panel-settings .btn");
+    const card = cs("#panel-settings .card");
+    const tab = cs("#tab-settings");
+    const other = cs("#tab-history");
+    const sw = [...document.querySelectorAll("#panel-settings .sw")];
+    const on = sw.find((s) => s.getAttribute("aria-checked") === "true");
+    const off = sw.find((s) => s.getAttribute("aria-checked") === "false");
+    const thumb = (s) => getComputedStyle(s.querySelector(".sw-thumb")).backgroundColor;
+    return {
+      btn: btn.borderTopStyle + " " + btn.borderTopWidth + " " + btn.borderTopColor,
+      card: card.borderTopStyle + " " + card.borderTopWidth + " " + card.borderTopColor,
+      tabBg: tab.backgroundColor, tabFg: tab.color, otherBg: other.backgroundColor,
+      thumbHidden: getComputedStyle(document.querySelector(".seg-thumb")).display,
+      onBg: on ? getComputedStyle(on).backgroundColor : "", onBorder: on ? getComputedStyle(on).borderTopColor : "", onThumb: on ? thumb(on) : "",
+      offBg: off ? getComputedStyle(off).backgroundColor : "", offBorder: off ? getComputedStyle(off).borderTopColor : "", offThumb: off ? thumb(off) : ""
+    };
+  });
+  check("High Contrast: buttons and cards get a 1 px ButtonText border", look.btn === "solid 1px " + sys.ButtonText && look.card === "solid 1px " + sys.ButtonText, { look, sys });
+  check("High Contrast: the selected tab is Highlight on HighlightText and the sliding thumb is off", look.tabBg === sys.Highlight && look.tabFg === sys.HighlightText && look.otherBg !== sys.Highlight && look.thumbHidden === "none", { look, sys });
+  check("High Contrast: a switch has a ButtonText border, Highlight track when on, Canvas when off", look.onBg === sys.Highlight && look.onBorder === sys.ButtonText && look.offBg === sys.Canvas && look.offBorder === sys.ButtonText, { look, sys });
+  check("High Contrast: the thumb is ButtonText when off and HighlightText on Highlight", look.offThumb === sys.ButtonText && look.onThumb === sys.HighlightText, { look, sys });
+  check("no page errors (forced colors, settings)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const media = [{ name: "forced-colors", value: "active" }];
+  const { page, ctx } = await open("?view=main&tab=history&scheme=light&history=many", { media });
+  const r = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    document.body.appendChild(probe);
+    probe.style.color = "ButtonText";
+    const buttonText = getComputedStyle(probe).color;
+    probe.remove();
+    const s = getComputedStyle(document.querySelector("#panel-history .search"));
+    return { search: s.borderTopStyle + " " + s.borderTopWidth + " " + s.borderTopColor, buttonText };
+  });
+  check("High Contrast: the search field has a ButtonText border", r.search === "solid 1px " + r.buttonText, r);
+  await ctx.close();
+}
+{
+  const media = [{ name: "forced-colors", value: "active" }];
+  const surfaces = [["overlay pill", "?view=overlays&scheme=light", ".pv-live .ov-capsule"], ["live transcript card", "?view=live&scheme=light", ".lv-card"]];
+  for (const [name, query, sel] of surfaces) {
+    const { page, ctx } = await open(query, { media });
+    const r = await page.evaluate((q) => {
+      const probe = document.createElement("div");
+      document.body.appendChild(probe);
+      const resolve = (kw) => { probe.style.color = kw; return getComputedStyle(probe).color; };
+      const sys = { Canvas: resolve("Canvas"), CanvasText: resolve("CanvasText") };
+      probe.remove();
+      const cs = getComputedStyle(document.querySelector(q));
+      return { bg: cs.backgroundColor, outline: cs.outlineStyle + " " + cs.outlineWidth + " " + cs.outlineColor, sys };
+    }, sel);
+    check("High Contrast: the " + name + " is an opaque Canvas surface with a CanvasText outline", r.bg === r.sys.Canvas && r.outline === "solid 1px " + r.sys.CanvasText, r);
+    await ctx.close();
+  }
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 60 } });
+  const page = await ctx.newPage();
+  const client = await ctx.newCDPSession(page);
+  await client.send("Emulation.setEmulatedMedia", { features: media });
+  await page.goto("file://" + ROOT + "/ui/toast.html");
+  await page.evaluate(() => { document.body.textContent = ""; window.__toast = window.mountToast(document.body, { core: { invoke: () => Promise.resolve() } }); window.__toast.show({ call: "Zoom", showMs: 8000 }); });
+  const t = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    document.body.appendChild(probe);
+    const resolve = (kw) => { probe.style.color = kw; return getComputedStyle(probe).color; };
+    const sys = { Canvas: resolve("Canvas"), CanvasText: resolve("CanvasText") };
+    probe.remove();
+    const cs = getComputedStyle(document.querySelector(".toast"));
+    return { bg: cs.backgroundColor, outline: cs.outlineStyle + " " + cs.outlineWidth + " " + cs.outlineColor, sys };
+  });
+  check("High Contrast: the toast is an opaque Canvas surface with a CanvasText outline", t.bg === t.sys.Canvas && t.outline === "solid 1px " + t.sys.CanvasText, t);
   await ctx.close();
 }
 

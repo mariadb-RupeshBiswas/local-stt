@@ -1,6 +1,10 @@
 use local_stt::engine::{Engine, Opts};
 use std::path::PathBuf;
 
+// The abort flag is process-wide, so the tests that raise it must not overlap.
+#[cfg(target_os = "macos")]
+static ABORT_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn model() -> Option<PathBuf> {
     let p = PathBuf::from(std::env::var("LOCAL_STT_TEST_MODEL").ok()?);
     p.exists().then_some(p)
@@ -217,10 +221,73 @@ fn aborted_preview_stops_but_final_still_runs() {
         language: "auto".into(),
         threads: 4,
     };
+    let _flag = ABORT_FLAG.lock().unwrap_or_else(|e| e.into_inner());
     local_stt::engine::abort_previews(true);
     let preview = e.transcribe_preview(&pcm, &opts);
     let final_pass = e.transcribe(&pcm, &opts);
     local_stt::engine::abort_previews(false);
     assert_eq!(preview, Err("preview stopped".to_string()));
     assert!(final_pass.unwrap().to_lowercase().contains("september"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_spelling_hint_keeps_the_transcript_intact() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    let pcm = speak_to_pcm(
+        "Please check the September billing numbers before the meeting tomorrow.",
+        None,
+    );
+    if !usable(&pcm) {
+        return;
+    }
+    let opts = Opts {
+        translate: true,
+        language: "auto".into(),
+        threads: 4,
+    };
+    let out = e
+        .transcribe_hinted(&pcm, &opts, "Kubernetes, Priyanka Patel, Zorblax")
+        .unwrap();
+    assert!(
+        out.to_lowercase().contains("september billing numbers"),
+        "hinted transcript {out:?}"
+    );
+    // The hint must not leak into a clip that does not mention it.
+    assert!(!out.to_lowercase().contains("zorblax"), "{out:?}");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_hinted_preview_stops_like_any_other_preview() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    let pcm = speak_to_pcm(
+        "Please check the September billing numbers before the meeting tomorrow.",
+        None,
+    );
+    if !usable(&pcm) {
+        return;
+    }
+    let opts = Opts {
+        translate: true,
+        language: "auto".into(),
+        threads: 4,
+    };
+    let _flag = ABORT_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+    local_stt::engine::abort_previews(true);
+    let preview = e.transcribe_preview_hinted(&pcm, &opts, "Kubernetes");
+    local_stt::engine::abort_previews(false);
+    assert_eq!(preview, Err("preview stopped".to_string()));
+    let live = e
+        .transcribe_preview_hinted(&pcm, &opts, "Kubernetes")
+        .unwrap();
+    assert!(live.to_lowercase().contains("september"), "{live:?}");
 }

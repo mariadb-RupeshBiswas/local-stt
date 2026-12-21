@@ -92,4 +92,13 @@ body {
   box-shadow: inset 0 0 0 1px var(--ov-solid-border);
 }
 
+/* High Contrast: opaque, outlined; box-shadow is dropped there, so the outline carries the edge */
+@media (forced-colors: active) {
+  .lv .lv-card {
+    background: Canvas;
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
 .lv.reduce-motion .lv-new { animation: none; }

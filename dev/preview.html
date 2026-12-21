@@ -391,6 +391,13 @@
       { ts_ms: now - 3 * day, text: "Draft a short reply thanking them for the quick turnaround.", duration_ms: 3000, model: "small", ok: true },
       { ts_ms: now - 9 * day, text: "Add a line to the changelog about the new overlay themes.", duration_ms: null, model: "small", ok: true }
     ];
+    // ?history=many: 600 saved dictations; the app lists the newest 500, Search reaches the rest
+    if (params.get("history") === "many") {
+      entries = [];
+      for (var n = 0; n < 600; n++) {
+        entries.push({ id: 10000 + n, ts_ms: now - n * 7 * minute, text: n >= 500 ? "Archived legacy ledger note " + n : "Dictation number " + n + " about the roadmap", duration_ms: 2000, model: "small", ok: true });
+      }
+    }
     if (params.get("xss") === "1") {
       entries.unshift({ ts_ms: now - minute, text: "<img src=x onerror=window.__pwned=1> & <b>bold</b>", duration_ms: 1000, model: "small", ok: true });
     }
@@ -408,6 +415,11 @@
         microphone: null, theme: "pill", show_overlay: true, overlay_pos: null, sounds: true,
         save_history: params.get("hist") !== "off", word_insights: true, learn_my_voice: true, autostart: false, model: "small",
         setup_done: !onboarding, user_name: params.get("name") || null,
+        // ?words=1 seeds two pairs and two words; ?words=del seeds a pair and a delete rule; ?words=200 fills the list to its limit
+        word_replacements: params.get("words") === "del" ? [{ from: "gonna", to: "going to" }, { from: "you know", to: "" }]
+          : params.get("words") === "1" ? [{ from: "gonna", to: "going to" }, { from: "my email", to: "hi@example.test" }]
+          : params.get("words") === "200" ? Array.from({ length: 200 }, function (_, i) { return { from: "heard " + i, to: "write " + i }; }) : [],
+        vocabulary: params.get("words") === "1" ? ["Kubernetes", "Priya Shah"] : [],
         summaries: params.get("summaries") === "on" || params.get("summary") === "granite", echo_cancellation: true, detect_calls: true, speaking_border: false, use_gpu: true
       },
       models: [
@@ -498,11 +510,15 @@
 
   window.__calls = [];
   window.__cfg = []; // get_state, set_config and capture traffic, kept apart from __calls
+  window.__search = []; // get_history and list_notes calls with their query, kept apart from __calls
+  window.__failHistory = !!window.__failHistory; // a check sets these (before load, or later) to see the Couldn't load state
+  window.__failNotes = !!window.__failNotes;
 
   function mainWindow(schemeName, tab) {
     var data = mockState();
     var bus;
     var captureTimer = 0;
+    var running = { download: null, summaryDownload: null, summary: null }; // timers the cancel commands stop
     var insightsMode = params.get("insights") || "";
     var commands = {
       get_insights: function () { return insightsView(insightsMode); },
@@ -519,6 +535,15 @@
           if (a.patch.user_name.length > 60) throw "Name can't be longer than 60 characters.";
           if (/[\u0000-\u001f]/.test(a.patch.user_name)) throw "Name can't contain control characters.";
           if (a.patch.user_name === "") a.patch.user_name = null; // empty clears it, like the app
+        }
+        // like the app: at most 200 entries of 100 characters each, and a pair with nothing heard is dropped
+        if (Array.isArray(a.patch.word_replacements)) {
+          a.patch.word_replacements = a.patch.word_replacements.filter(function (r) { return String(r.from).trim() !== ""; }).slice(0, 200).map(function (r) {
+            return { from: String(r.from).slice(0, 100), to: String(r.to).slice(0, 100) };
+          });
+        }
+        if (Array.isArray(a.patch.vocabulary)) {
+          a.patch.vocabulary = a.patch.vocabulary.filter(function (w) { return String(w).trim() !== ""; }).slice(0, 200).map(function (w) { return String(w).slice(0, 100); });
         }
         var next = Object.assign({}, data.config, a.patch);
         if (next.toggle_hotkey && comboText(next.toggle_hotkey) === comboText(next.hotkey)) throw "Push to talk and hands-free need different shortcuts.";
@@ -578,7 +603,15 @@
           ? "Added local-stt to the Start menu and set up the local-stt command."
           : "Installed local-stt in Applications and set up the local-stt command.";
       },
-      get_history: function () { return data.history; },
+      // like the app: a blank query is the newest 500; a query searches every entry, lowercase on both sides
+      get_history: function (a) {
+        window.__search.push({ command: "get_history", query: a.query === undefined ? null : a.query });
+        if (window.__failHistory) throw "The history could not be read.";
+        var query = typeof a.query === "string" ? a.query.trim().toLowerCase() : "";
+        if (query.length > 200) throw "Search can be up to 200 characters.";
+        if (query === "") return data.history.slice(0, 500);
+        return data.history.filter(function (e) { return String(e.text || "").toLowerCase().indexOf(query) !== -1; }).slice(0, 500);
+      },
       clear_history: function () { data.history = []; },
       open_accessibility_settings: function () { window.__calls.push("open_accessibility_settings"); },
       open_keyboard_settings: function () { window.__calls.push("open_keyboard_settings"); },
@@ -613,10 +646,25 @@
         });
       },
       reveal_diagnostics: function () { window.__calls.push("reveal_diagnostics"); },
-      list_notes: function () {
-        return data.noteFiles.map(function (n) {
-          return { id: n.id, title: n.title, startedMs: n.started_ms, endedMs: n.ended_ms, source: n.source, status: n.status, firstLine: n.segments.length ? n.segments[0].text : "" };
-        }).sort(function (a, b) { return b.startedMs - a.startedMs; });
+      // like the app: a query matches the title or the whole transcript, and a transcript match brings a snippet of about 120 characters
+      list_notes: function (a) {
+        window.__search.push({ command: "list_notes", query: a.query === undefined ? null : a.query });
+        if (window.__failNotes) throw "The notes could not be read.";
+        var query = typeof a.query === "string" ? a.query.trim().toLowerCase() : "";
+        if (query.length > 200) throw "Search can be up to 200 characters.";
+        var rows = [];
+        data.noteFiles.forEach(function (n) {
+          var row = { id: n.id, title: n.title, startedMs: n.started_ms, endedMs: n.ended_ms, source: n.source, status: n.status, firstLine: n.segments.length ? n.segments[0].text : "" };
+          if (query !== "") {
+            var all = n.segments.map(function (seg) { return seg.text; }).join(" ");
+            var at = all.toLowerCase().indexOf(query);
+            var inTitle = String(n.title || "").toLowerCase().indexOf(query) !== -1;
+            if (at === -1 && !inTitle) return;
+            if (at !== -1) row.snippet = all.slice(Math.max(0, at - 50), at + query.length + 50);
+          }
+          rows.push(row);
+        });
+        return rows.sort(function (a, b) { return b.startedMs - a.startedMs; });
       },
       get_note: function (a) {
         var found = data.noteFiles.filter(function (n) { return n.id === a.id; })[0];
@@ -723,6 +771,7 @@
           bus.emit("summary-model-progress", { id: fit.id, downloaded: done, total: total });
           if (done >= total) {
             clearInterval(timer);
+            running.summaryDownload = null;
             data.summaryDownloading = null;
             fit.downloaded = true;
             data.config.summary_model = fit.id;
@@ -730,6 +779,36 @@
             bus.emit("summary-model-done", { id: fit.id, ok: true, error: null });
           }
         }, dlMs);
+        running.summaryDownload = { id: fit.id, timer: timer };
+      },
+      // like the app: every running download stops, and each ends with its usual event
+      cancel_download: function () {
+        window.__calls.push("cancel_download");
+        if (window.__cancelError) throw window.__cancelError;
+        // a download the page was opened with has no timer, but it still stops
+        var speech = running.download || (data.downloading ? { id: data.downloading, timer: 0 } : null);
+        var summary = running.summaryDownload || (data.summaryDownloading ? { id: data.summaryDownloading, timer: 0 } : null);
+        running.download = null;
+        running.summaryDownload = null;
+        if (speech) {
+          clearInterval(speech.timer);
+          data.downloading = null;
+          bus.emit("model-done", { id: speech.id, ok: false, error: "Download stopped. It resumes where it left off." });
+        }
+        if (summary) {
+          clearInterval(summary.timer);
+          data.summaryDownloading = null;
+          bus.emit("summary-model-done", { id: summary.id, ok: false, error: "Download stopped. It resumes where it left off." });
+        }
+      },
+      cancel_summary: function () {
+        window.__calls.push("cancel_summary");
+        var run = running.summary;
+        if (!run) return;
+        running.summary = null;
+        clearInterval(run.timer);
+        data.summarizing = null;
+        bus.emit("note-summary", { id: run.id, ok: false, error: "Summary stopped." });
       },
       open_summary_model_page: function (a) { window.__calls.push("open_summary_model_page:" + a.id); },
       delete_summary_model: function (a) {
@@ -748,6 +827,7 @@
           step += 1;
           if (step > 3) {
             clearInterval(timer);
+            running.summary = null;
             data.summarizing = null;
             found.summary = {
               model: data.config.summary_model || "granite-micro", made_ms: Date.now(),
@@ -757,7 +837,8 @@
             };
             bus.emit("note-summary", { id: a.id, ok: true, error: null });
           }
-        }, 150);
+        }, window.__summaryMs || 150); // a check sets __summaryMs to leave time to press Stop
+        running.summary = { id: a.id, timer: timer };
       },
       choose_model: function (a) {
         window.__calls.push("choose_model:" + a.id);
@@ -780,15 +861,18 @@
         bus.emit("model-progress", { id: fit.id, downloaded: done, total: total });
         if (params.get("fail") === fit.id && done >= total / 2) {
           clearInterval(timer);
+          running.download = null;
           data.downloading = null;
           bus.emit("model-done", { id: fit.id, ok: false, error: "The download failed. The previous model is still active." });
         } else if (done >= total) {
           clearInterval(timer);
+          running.download = null;
           data.downloading = null;
           fit.downloaded = true;
           activate();
         }
       }, dlMs);
+      running.download = { id: fit.id, timer: timer };
     }
     bus = makeBus(commands);
     window.__setAccess = function (on) { data.accessibility = on; };

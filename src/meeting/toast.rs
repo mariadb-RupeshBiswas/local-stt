@@ -1,7 +1,7 @@
 //! The "call detected" toast: a small window at the bottom of the screen in use, offering to take a note.
 
 use crate::app;
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const TOAST: &str = "toast";
@@ -69,17 +69,19 @@ fn place(app: &AppHandle, win: &WebviewWindow) {
     }
 }
 
+// Windows has no window glass, so the page draws its own surface when `solid` is true.
+fn payload(call: &str, theme: crate::config::Appearance, solid: bool) -> Value {
+    json!({ "call": call, "showMs": SHOW_MS, "theme": theme, "solid": solid })
+}
+
 /// Offers a note for this call.
 pub fn show(app: &AppHandle, call: &str) {
     let Some(win) = app.get_webview_window(TOAST).or_else(|| create(app).ok()) else {
         return;
     };
     place(app, &win);
-    let _ = app.emit_to(
-        TOAST,
-        "toast",
-        json!({ "call": call, "showMs": SHOW_MS, "theme": app::shared_of(app).config().appearance }),
-    );
+    let theme = app::shared_of(app).config().appearance;
+    let _ = app.emit_to(TOAST, "toast", payload(call, theme, cfg!(windows)));
     let _ = win.show();
 }
 
@@ -109,4 +111,20 @@ pub fn watch(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_carries_the_solid_flag_and_the_old_fields() {
+        let p = payload("Zoom", crate::config::Appearance::Dark, true);
+        assert_eq!(p["solid"], json!(true));
+        assert_eq!(p["call"], json!("Zoom"));
+        assert_eq!(p["showMs"], json!(SHOW_MS));
+        assert_eq!(p["theme"], json!("dark"));
+        let mac = payload("Zoom", crate::config::Appearance::System, false);
+        assert_eq!(mac["solid"], json!(false));
+    }
 }

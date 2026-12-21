@@ -44,6 +44,7 @@ steps to reproduce and the impact you see.
 | Your voice fingerprint | `voice.json` in the app data folder: a running average of your own voice as 192 numbers and a count, never audio, never anyone else's voice; readable only by your user; discarded if the voice model changes | After each dictation once the voice model exists, when Learn my voice is on (default, Mac with Apple silicon); off deletes it |
 | Permission reset (macOS) | `tccutil reset All io.github.localstt` clears local-stt's own privacy entries, never another app's, so macOS asks again | When you click Reinstall or run `local-stt reinstall`, or when an install replaces a copy macOS sees as a different app |
 | Login item | `~/Library/LaunchAgents/io.github.localstt.plist` (macOS) or a `HKCU\...\Run` value (Windows) | Only when Start at login is on |
+| Installed apps entry (Windows) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\local-stt` with the name, version, publisher, icon and the uninstall command, so local-stt appears in Settings > Installed apps; removed by uninstall | Written at install |
 
 The app sends no telemetry and no crash reports, and has no account.
 

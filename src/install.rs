@@ -120,10 +120,26 @@ pub fn hand_off() -> Option<String> {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
-    let installed = match installed_exe() {
-        Some(p) if installed_from(&exe, &p) && platform::intact(&p) => p,
-        _ => match install(&exe) {
-            Ok((p, _)) => p,
+    let current = crate::update::current();
+    let existing = installed_exe();
+    let kept = existing.as_ref().and_then(|p| {
+        let ours = platform::is_ours_install(p);
+        if ours && installed_from(&exe, p) && platform::intact(p) {
+            return Some((p.clone(), None));
+        }
+        // A copy that updated itself is newer than the build uvx cached; never put the older one over it.
+        let version = newer_kept(
+            ours,
+            || platform::intact(p),
+            || installed_version(p),
+            current,
+        )?;
+        Some((p.clone(), Some(version)))
+    });
+    let (installed, newer, fresh) = match kept {
+        Some((p, newer)) => (p, newer, false),
+        None => match install(&exe) {
+            Ok((p, _)) => (p, None, true),
             Err(e) => {
                 eprintln!(
                     "local-stt: could not install the app, so it runs from this terminal: {e}"
@@ -133,7 +149,19 @@ pub fn hand_off() -> Option<String> {
         },
     };
     match platform::open_app(&installed) {
-        Ok(()) => Some(platform::handed_off_note()),
+        Ok(()) => {
+            // Only a fresh install makes a terminal command, so only then is its folder worth a hint.
+            let hint = fresh
+                .then(user_bin_dir)
+                .flatten()
+                .and_then(|bin| path_hint(&bin, &std::env::var_os("PATH").unwrap_or_default()))
+                .map(|h| format!("{h} Until then, put `uvx` in front: `uvx local-stt --help`."));
+            Some(hand_off_message(
+                newer.map(|v| newer_installed_note(&v, current)),
+                platform::handed_off_note(),
+                hint,
+            ))
+        }
         Err(e) => {
             eprintln!(
                 "local-stt: could not open the installed app, so it runs from this terminal: {e}"
@@ -141,6 +169,106 @@ pub fn hand_off() -> Option<String> {
             None
         }
     }
+}
+
+// The installed copy's version, read where it is cheap: Info.plist on a Mac, else by asking it.
+fn installed_version(installed: &Path) -> Option<String> {
+    platform::installed_version(installed)
+}
+
+// The installed version when it is newer than this build; unknown or equal or older keeps the old behaviour.
+fn newer_than_current(installed: Option<String>, current: &str) -> Option<String> {
+    installed.filter(|v| crate::update::is_newer(v, current))
+}
+
+// Windows' Installed apps runs uninstall in a console that closes at exit, so a refusal there is never read.
+fn failure_needs_dialog(command: Option<&str>, started_by_a_terminal: bool) -> bool {
+    command == Some("uninstall") && !started_by_a_terminal
+}
+
+/// Shows a failed `command` in a dialog when no terminal is there to print it (Windows Installed apps).
+pub fn show_failure_dialog(command: Option<&str>, message: &str) {
+    if failure_needs_dialog(command, platform::started_by_a_terminal()) {
+        platform::show_dialog(message);
+    }
+}
+
+// Nothing is read or run from a copy that is not ours and intact: the version check executes it.
+fn newer_kept(
+    ours: bool,
+    intact: impl FnOnce() -> bool,
+    version: impl FnOnce() -> Option<String>,
+    current: &str,
+) -> Option<String> {
+    if !ours || !intact() {
+        return None;
+    }
+    newer_than_current(version(), current)
+}
+
+fn newer_installed_note(installed: &str, current: &str) -> String {
+    format!("local-stt {installed} is already installed and newer than this {current}, so it was left as it is. To install {current} anyway, run `uvx local-stt@{current} install`.")
+}
+
+// "local-stt 0.14.7", the line `--version` prints.
+fn version_from_output(out: &str) -> Option<String> {
+    let version = out.split_whitespace().last()?;
+    crate::update::valid_version(version).then(|| version.to_string())
+}
+
+const VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn version_by_running(exe: &Path) -> Option<String> {
+    let mut cmd = crate::proc::command(exe);
+    cmd.arg("--version");
+    version_from_output(&run_with_deadline(cmd, VERSION_DEADLINE)?)
+}
+
+// Stdout of a command that succeeds within `limit`; a hung one is killed.
+fn run_with_deadline(mut cmd: std::process::Command, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().ok()? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    status.success().then_some(out)
+}
+
+/// The bundle's `CFBundleShortVersionString`, which install writes from the build's own version.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn plist_version(plist: &str) -> Option<String> {
+    let after = plist
+        .split("<key>CFBundleShortVersionString</key>")
+        .nth(1)?;
+    let start = after.find("<string>")? + "<string>".len();
+    let value = after[start..].split("</string>").next()?.trim();
+    crate::update::valid_version(value).then(|| value.to_string())
+}
+
+fn hand_off_message(newer: Option<String>, opened: String, hint: Option<String>) -> String {
+    [newer, Some(opened), hint]
+        .into_iter()
+        .flatten()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Starts the installed copy as its own app, telling it to wait for `replaces` (this process) to quit.
@@ -307,18 +435,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What to do when `bin` (where the terminal command lives) is not on the PATH; None when it is.
+fn path_hint(bin: &Path, path_env: &std::ffi::OsStr) -> Option<String> {
+    let on_path = std::env::split_paths(path_env).any(|p| p == bin);
+    (!on_path).then(|| {
+        format!(
+            "Add {} to your PATH to use it in any terminal.",
+            bin.display()
+        )
+    })
+}
+
 /// Puts a `local-stt` command in `bin` that runs `target`; never replaces a file it did not create.
 pub fn link_into(target: &Path, bin: &Path, path_env: &std::ffi::OsStr) -> Result<String, String> {
     std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
-    let on_path = std::env::split_paths(path_env).any(|p| p == bin);
-    let hint = if on_path {
-        String::new()
-    } else {
-        format!(
-            " Add {} to your PATH to use it in any terminal.",
-            bin.display()
-        )
-    };
+    let hint = path_hint(bin, path_env)
+        .map(|h| format!(" {h}"))
+        .unwrap_or_default();
     match command_link(target, bin)? {
         Some(link) => Ok(format!(
             "The local-stt command is at {}.{hint}",
@@ -390,6 +523,19 @@ fn remove_command(_target: &Path, bin: &Path) -> Result<bool, String> {
     }
 }
 
+/// The values Settings > Installed apps shows and runs: name, version, publisher, icon, remove command.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn uninstall_entry(exe: &Path, version: &str) -> [(&'static str, String); 5] {
+    let exe = exe.display();
+    [
+        ("DisplayName", "local-stt".to_string()),
+        ("DisplayVersion", version.to_string()),
+        ("Publisher", "local-stt contributors".to_string()),
+        ("DisplayIcon", exe.to_string()),
+        ("UninstallString", format!("\"{exe}\" uninstall")),
+    ]
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use std::path::{Path, PathBuf};
@@ -410,6 +556,14 @@ mod platform {
         app_dir().map(|a| a.join("Contents").join("MacOS").join(super::EXE_NAME))
     }
 
+    pub fn installed_version(installed: &Path) -> Option<String> {
+        let plist = app_dir()?.join("Contents").join("Info.plist");
+        std::fs::read_to_string(plist)
+            .ok()
+            .and_then(|text| super::plist_version(&text))
+            .or_else(|| super::version_by_running(installed))
+    }
+
     pub fn bundle_plist(version: &str) -> String {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleExecutable</key><string>local-stt</string>\n  <key>CFBundleIdentifier</key><string>io.github.localstt</string>\n  <key>CFBundleName</key><string>local-stt</string>\n  <key>CFBundleDisplayName</key><string>local-stt</string>\n  <key>CFBundleIconFile</key><string>icon</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>CFBundleShortVersionString</key><string>{version}</string>\n  <key>CFBundleVersion</key><string>{version}</string>\n  <key>LSMinimumSystemVersion</key><string>11.0</string>\n  <key>LSUIElement</key><true/>\n  <key>NSHighResolutionCapable</key><true/>\n  <key>NSMicrophoneUsageDescription</key><string>local-stt listens only while you hold your shortcut, and turns your speech into text on this computer. Audio never leaves your device.</string>\n  <key>NSAudioCaptureUsageDescription</key><string>local-stt records what your computer plays only while you take a note of a call, and transcribes it on this computer. Audio is never saved or uploaded.</string>\n</dict>\n</plist>\n"
@@ -421,6 +575,13 @@ mod platform {
         std::fs::read_to_string(app.join("Contents").join("Info.plist"))
             .is_ok_and(|plist| plist.contains("<string>io.github.localstt</string>"))
     }
+
+    pub fn is_ours_install(_installed: &Path) -> bool {
+        app_dir().is_some_and(|a| is_ours(&a))
+    }
+
+    // A Mac uninstall runs in the terminal that typed it.
+    pub fn show_dialog(_message: &str) {}
 
     // Launched by LaunchServices or launchd (Finder, Spotlight, login item, `open`), the parent is launchd.
     pub fn started_by_a_terminal() -> bool {
@@ -622,6 +783,45 @@ mod platform {
         program_dir().map(|d| d.join(super::EXE_NAME))
     }
 
+    pub fn installed_version(installed: &Path) -> Option<String> {
+        super::version_by_running(installed)
+    }
+
+    // Settings > Installed apps lists what has a key here.
+    const UNINSTALL_KEY: &str =
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\local-stt";
+
+    fn register_uninstall(target: &Path) -> Result<(), String> {
+        for (name, data) in super::uninstall_entry(target, env!("CARGO_PKG_VERSION")) {
+            let out = crate::proc::command(crate::autostart::reg())
+                .args([
+                    "add",
+                    UNINSTALL_KEY,
+                    "/v",
+                    name,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &data,
+                    "/f",
+                ])
+                .output()
+                .map_err(|e| format!("cannot run reg: {e}"))?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+        }
+        Ok(())
+    }
+
+    // False when there was no entry to remove.
+    fn unregister_uninstall() -> bool {
+        crate::proc::command(crate::autostart::reg())
+            .args(["delete", UNINSTALL_KEY, "/f"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
     fn powershell() -> PathBuf {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         PathBuf::from(root)
@@ -662,6 +862,18 @@ mod platform {
             "(New-Object -ComObject WScript.Shell).CreateShortcut($env:LSTT_LNK).TargetPath";
         run_powershell(script, &[("LSTT_LNK", lnk)])
             .is_ok_and(|found| std::path::Path::new(&found) == target)
+    }
+
+    pub fn is_ours_install(_installed: &Path) -> bool {
+        program_dir().is_some_and(|d| d.join(MARKER).exists())
+    }
+
+    // Popup is WScript.Shell's message box; the text goes in by environment so it is never parsed as script.
+    pub fn show_dialog(message: &str) {
+        let script = "(New-Object -ComObject WScript.Shell).Popup($env:LSTT_MSG, 0, 'local-stt', 48) | Out-Null";
+        if run_powershell(script, &[("LSTT_MSG", Path::new(message))]).is_err() {
+            crate::diag::log("install: dialog not shown");
+        }
     }
 
     // A Start menu or login launch gets a console of its own; a terminal shares one with the shell.
@@ -736,6 +948,10 @@ mod platform {
             .map_err(|e| format!("cannot mark the install folder: {e}"))?;
         std::fs::write(dir.join(super::STAMP), source)
             .map_err(|e| format!("cannot write the build stamp: {e}"))?;
+        // The app works without it; only the Installed apps list misses out.
+        if let Err(e) = register_uninstall(&target) {
+            crate::diag::log(&format!("install: Installed apps entry not written: {e}"));
+        }
         let lnk = shortcut().ok_or("APPDATA is not set")?;
         if lnk.exists() && !shortcut_is_ours(&lnk, &target) {
             return Ok(target);
@@ -760,6 +976,9 @@ mod platform {
 
     pub fn uninstall() -> Result<Vec<String>, String> {
         let mut notes = Vec::new();
+        if unregister_uninstall() {
+            notes.push("Removed local-stt from Installed apps.".to_string());
+        }
         let target = installed_exe().unwrap_or_default();
         if let Some(lnk) = shortcut().filter(|p| p.exists()) {
             if shortcut_is_ours(&lnk, &target) {
@@ -811,9 +1030,19 @@ mod platform {
         Some(crate::paths::data_dir().join("bin").join(super::EXE_NAME))
     }
 
+    pub fn installed_version(installed: &Path) -> Option<String> {
+        super::version_by_running(installed)
+    }
+
     pub fn started_by_a_terminal() -> bool {
         false
     }
+
+    pub fn is_ours_install(_installed: &Path) -> bool {
+        true
+    }
+
+    pub fn show_dialog(_message: &str) {}
 
     pub fn intact(_installed: &Path) -> bool {
         true
@@ -1064,6 +1293,48 @@ mod tests {
     }
 
     #[test]
+    fn an_unowned_or_broken_copy_is_never_read_or_run() {
+        let boom = || -> Option<String> { panic!("version must not be read") };
+        assert_eq!(newer_kept(false, || true, boom, "0.14.0"), None);
+        assert_eq!(newer_kept(true, || false, boom, "0.14.0"), None);
+        let newer = || Some("0.15.0".to_string());
+        assert_eq!(
+            newer_kept(true, || true, newer, "0.14.0"),
+            Some("0.15.0".to_string())
+        );
+        assert_eq!(newer_kept(true, || true, newer, "0.15.0"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_version_run_is_killed_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let mut hung = std::process::Command::new("sh");
+        hung.args(["-c", "sleep 30"]);
+        let limit = std::time::Duration::from_millis(300);
+        assert_eq!(run_with_deadline(hung, limit), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let mut quick = std::process::Command::new("sh");
+        quick.args(["-c", "echo local-stt 0.15.0"]);
+        let out = run_with_deadline(quick, std::time::Duration::from_secs(10));
+        assert_eq!(out.as_deref().map(str::trim), Some("local-stt 0.15.0"));
+        let mut failing = std::process::Command::new("sh");
+        failing.args(["-c", "echo local-stt 0.15.0; exit 1"]);
+        assert_eq!(
+            run_with_deadline(failing, std::time::Duration::from_secs(10)),
+            None
+        );
+    }
+
+    #[test]
+    fn only_an_uninstall_with_no_terminal_gets_a_dialog() {
+        assert!(failure_needs_dialog(Some("uninstall"), false));
+        assert!(!failure_needs_dialog(Some("uninstall"), true));
+        assert!(!failure_needs_dialog(Some("install"), false));
+        assert!(!failure_needs_dialog(None, false));
+    }
+
+    #[test]
     fn missing_path_entry_is_pointed_out() {
         let d = scratch("path");
         let target = d.join("installed");
@@ -1111,5 +1382,103 @@ mod tests {
         ] {
             assert!(p.contains(needle), "missing {needle}");
         }
+    }
+
+    #[test]
+    fn a_newer_installed_copy_is_kept_and_anything_else_is_replaced() {
+        let newer = |installed: &str, current: &str| {
+            newer_than_current(Some(installed.to_string()), current)
+        };
+        assert_eq!(newer("0.15.0", "0.14.7").as_deref(), Some("0.15.0"));
+        assert_eq!(newer("0.14.10", "0.14.9").as_deref(), Some("0.14.10"));
+        assert_eq!(newer("0.14.7", "0.14.7"), None, "same version");
+        assert_eq!(newer("0.14.6", "0.14.7"), None, "older");
+        assert_eq!(
+            newer("0.15.0rc1", "0.14.7"),
+            None,
+            "a pre-release never wins"
+        );
+        assert_eq!(
+            newer_than_current(None, "0.14.7"),
+            None,
+            "unreadable version"
+        );
+    }
+
+    #[test]
+    fn the_installed_version_is_read_from_version_output_or_the_plist() {
+        assert_eq!(
+            version_from_output("local-stt 0.14.7\n").as_deref(),
+            Some("0.14.7")
+        );
+        assert_eq!(version_from_output("local-stt"), None);
+        assert_eq!(version_from_output(""), None);
+        assert_eq!(version_from_output("usage: local-stt [options]"), None);
+        let plist = "<dict>\n  <key>CFBundleShortVersionString</key><string>0.14.7</string>\n  <key>CFBundleVersion</key><string>9</string>\n</dict>";
+        assert_eq!(plist_version(plist).as_deref(), Some("0.14.7"));
+        let spaced = "<key>CFBundleShortVersionString</key>\n\t<string> 1.2.3 </string>";
+        assert_eq!(plist_version(spaced).as_deref(), Some("1.2.3"));
+        assert_eq!(
+            plist_version("<key>CFBundleVersion</key><string>9</string>"),
+            None
+        );
+        assert_eq!(
+            plist_version("<key>CFBundleShortVersionString</key><string>x y</string>"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_hand_off_message_says_why_it_kept_the_newer_copy_and_how_to_force_it() {
+        let note = newer_installed_note("0.15.0", "0.14.7");
+        assert!(note.contains("0.15.0") && note.contains("0.14.7"), "{note}");
+        assert!(note.contains("uvx local-stt@0.14.7 install"), "{note}");
+        let all = hand_off_message(Some("kept".into()), "opened".into(), Some("hint".into()));
+        assert_eq!(all, "kept\nopened\nhint");
+        assert_eq!(hand_off_message(None, "opened".into(), None), "opened");
+        assert_eq!(
+            hand_off_message(None, String::new(), Some("hint".into())),
+            "hint"
+        );
+    }
+
+    #[test]
+    fn the_path_hint_shows_only_when_the_folder_is_missing() {
+        let bin = Path::new("/home/a/.local/bin");
+        let off = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
+        let on = std::env::join_paths(["/usr/bin", "/home/a/.local/bin"]).unwrap();
+        let hint = path_hint(bin, &off).unwrap();
+        assert!(
+            hint.contains("/home/a/.local/bin") && hint.contains("PATH"),
+            "{hint}"
+        );
+        assert_eq!(path_hint(bin, &on), None);
+        assert!(path_hint(bin, std::ffi::OsStr::new("")).is_some());
+    }
+
+    #[test]
+    fn the_installed_apps_entry_carries_what_settings_shows_and_runs() {
+        let entry = uninstall_entry(
+            Path::new(r"C:\Users\A B\Programs\local-stt\local-stt.exe"),
+            "0.14.7",
+        );
+        let get = |name: &str| {
+            entry
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("DisplayName"), Some("local-stt"));
+        assert_eq!(get("DisplayVersion"), Some("0.14.7"));
+        assert_eq!(get("Publisher"), Some("local-stt contributors"));
+        assert_eq!(
+            get("DisplayIcon"),
+            Some(r"C:\Users\A B\Programs\local-stt\local-stt.exe")
+        );
+        assert_eq!(
+            get("UninstallString"),
+            Some(r#""C:\Users\A B\Programs\local-stt\local-stt.exe" uninstall"#),
+            "quoted, so a folder with a space still runs"
+        );
     }
 }

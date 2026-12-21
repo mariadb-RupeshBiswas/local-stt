@@ -4,8 +4,53 @@ use super::SummaryModelId;
 use crate::app::{lock, shared_of};
 use crate::{diag, paths};
 use serde_json::json;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+// What the engine's generate returns when the abort flag stopped it.
+const LLM_STOPPED: &str = "stopped";
+const STOPPED_MESSAGE: &str = "Summary stopped.";
+
+// The abort flag is cleared under the slot's lock, so a stop can never hit the summary after the one it meant.
+fn claim_slot(slot: &Mutex<Option<String>>, note_id: &str, reset_abort: &dyn Fn()) -> bool {
+    let mut busy = lock(slot);
+    if busy.is_some() {
+        return false;
+    }
+    reset_abort();
+    *busy = Some(note_id.to_string());
+    true
+}
+
+/// Stops the summary running now, if any; true when one was running.
+pub fn stop(slot: &Mutex<Option<String>>, abort: &dyn Fn()) -> bool {
+    let busy = lock(slot);
+    if busy.is_some() {
+        abort();
+    }
+    busy.is_some()
+}
+
+// A stop is a quiet end with its own message; any other failure keeps the engine's words.
+fn end_error(result: Result<(), String>) -> Option<String> {
+    result.err().map(|e| {
+        if e == LLM_STOPPED {
+            STOPPED_MESSAGE.into()
+        } else {
+            e
+        }
+    })
+}
+
+// Hashing and loading a model take seconds, so a pending stop is honoured between the steps.
+fn stop_if(aborted: bool) -> Result<(), String> {
+    if aborted {
+        Err(LLM_STOPPED.into())
+    } else {
+        Ok(())
+    }
+}
 
 pub fn start_download(app: AppHandle, id: SummaryModelId) -> Result<(), String> {
     let s = shared_of(&app);
@@ -68,12 +113,10 @@ pub fn start_summarize(app: AppHandle, note_id: String) -> Result<(), String> {
     if note.status != crate::notes::Status::Done {
         return Err("Stop the note before summarizing it.".into());
     }
-    {
-        let mut busy = lock(&s.summarizing);
-        if busy.is_some() {
-            return Err("Another note is being summarized. Try again when it finishes.".into());
-        }
-        *busy = Some(note_id.clone());
+    if !claim_slot(&s.summarizing, &note_id, &|| {
+        crate::engine::abort_llm(false)
+    }) {
+        return Err("Another note is being summarized. Try again when it finishes.".into());
     }
     std::thread::spawn(move || {
         let started = Instant::now();
@@ -87,11 +130,12 @@ pub fn start_summarize(app: AppHandle, note_id: String) -> Result<(), String> {
                 super::info(model).label,
                 started.elapsed().as_secs_f64()
             ),
+            Err(e) if e == LLM_STOPPED => "note summary stopped".to_string(),
             Err(e) => format!("note summary failed: {e}"),
         });
         let _ = app.emit(
             "note-summary",
-            json!({ "id": note.id, "ok": result.is_ok(), "error": result.err() }),
+            json!({ "id": note.id, "ok": result.is_ok(), "error": end_error(result) }),
         );
     });
     Ok(())
@@ -123,9 +167,12 @@ fn summarize(
     user_name: Option<&str>,
 ) -> Result<(), String> {
     let path = super::path(&paths::models_dir(), model);
+    stop_if(crate::engine::llm_abort_requested())?;
     verify_once(model, &path)?;
+    stop_if(crate::engine::llm_abort_requested())?;
     let llm = crate::engine::Llm::load(&path)
         .ok_or_else(|| format!("{} could not be loaded.", super::info(model).label))?;
+    stop_if(crate::engine::llm_abort_requested())?;
     // The model runs on the GPU; more CPU threads only spin and heat the computer.
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4) as u32);
     let mut generate = |prompt: &str, root: &str, max: u32| {
@@ -160,4 +207,72 @@ fn summarize(
     crate::notes::set_summary(&note.id, summary)
         .map_err(|e| format!("The summary could not be saved: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_stop_is_a_quiet_end_with_its_own_message() {
+        assert_eq!(end_error(Ok(())), None);
+        assert_eq!(
+            end_error(Err("stopped".into())).as_deref(),
+            Some("Summary stopped.")
+        );
+        assert_eq!(
+            end_error(Err("the reply is too long".into())).as_deref(),
+            Some("the reply is too long")
+        );
+    }
+
+    #[test]
+    fn a_pending_stop_ends_a_step_as_the_quiet_stopped_result() {
+        assert_eq!(stop_if(false), Ok(()));
+        assert_eq!(
+            end_error(stop_if(true)).as_deref(),
+            Some("Summary stopped.")
+        );
+    }
+
+    #[test]
+    fn the_engine_reports_a_pending_stop() {
+        crate::engine::abort_llm(true);
+        let raised = crate::engine::llm_abort_requested();
+        crate::engine::abort_llm(false);
+        assert!(raised && !crate::engine::llm_abort_requested());
+    }
+
+    #[test]
+    fn a_new_summary_clears_a_stale_stop_and_only_one_runs_at_a_time() {
+        let slot = Mutex::new(None);
+        let resets = Cell::new(0);
+        let reset = || resets.set(resets.get() + 1);
+        assert!(claim_slot(&slot, "a", &reset));
+        assert_eq!(resets.get(), 1);
+        assert!(!claim_slot(&slot, "b", &reset), "one at a time");
+        assert_eq!(
+            resets.get(),
+            1,
+            "a refused start must not clear the running one's stop"
+        );
+        assert_eq!(lock(&slot).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn stop_aborts_only_while_a_summary_runs() {
+        let slot = Mutex::new(None);
+        let aborts = Cell::new(0);
+        let abort = || aborts.set(aborts.get() + 1);
+        assert!(!stop(&slot, &abort));
+        assert_eq!(
+            aborts.get(),
+            0,
+            "nothing running, so nothing is left pre-aborted"
+        );
+        *lock(&slot) = Some("a".to_string());
+        assert!(stop(&slot, &abort));
+        assert_eq!(aborts.get(), 1);
+    }
 }

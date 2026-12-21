@@ -20,7 +20,10 @@ pub struct Recording {
 }
 
 type Shared = Arc<Mutex<Vec<f32>>>;
-type Ready = Result<(u16, u32), String>;
+// Channels, sample rate, and the output device a system tap was built on (macOS only).
+type Ready = Result<(u16, u32, Option<String>), String>;
+
+const HEADSET_OUTPUT: &str = "The sound output has a microphone of its own (a headset or USB device), so the call cannot be captured. Switch the output to speakers to record the other side.";
 
 /// What to record: a microphone (None is the system default), or what the computer plays.
 #[derive(Clone)]
@@ -39,6 +42,8 @@ pub struct Recorder {
     invalid: Arc<AtomicBool>,
     channels: u16,
     rate: u32,
+    // The default output the system tap listens to; None for a microphone or when it cannot be read.
+    output_id: Option<String>,
 }
 
 impl Recorder {
@@ -77,8 +82,8 @@ impl Recorder {
             .spawn(move || capture_thread(source, shared, flag, on_level, ready_tx, stop_rx))
             .map_err(|e| format!("Could not start audio thread: {e}"))?;
         // Blocks through the first-run permission prompt, which can take a while.
-        let (channels, rate) = match ready_rx.recv() {
-            Ok(Ok(fmt)) => fmt,
+        let (channels, rate, output_id) = match ready_rx.recv() {
+            Ok(Ok(opened)) => opened,
             Ok(Err(msg)) => {
                 let _ = thread.join();
                 return Err(msg);
@@ -92,12 +97,19 @@ impl Recorder {
             invalid,
             channels,
             rate,
+            output_id,
         })
     }
 
     /// True once the stream stopped for good and only a new Recorder records again.
     pub fn invalidated(&self) -> bool {
         self.invalid.load(Ordering::Relaxed)
+    }
+
+    /// True when the default output moved off the device the system tap was built on; the tap never follows it.
+    pub fn output_moved(&self) -> bool {
+        self.output_id.is_some()
+            && output_changed(self.output_id.as_deref(), default_output_id().as_deref())
     }
 
     pub fn stop(self) -> Recording {
@@ -167,14 +179,14 @@ fn capture_thread(
     ready: Sender<Ready>,
     stop: Receiver<()>,
 ) {
-    let (stream, channels, rate) = match open(&source, samples, invalid, on_level) {
+    let (stream, channels, rate, output_id) = match open(&source, samples, invalid, on_level) {
         Ok(opened) => opened,
         Err(msg) => {
             let _ = ready.send(Err(msg));
             return;
         }
     };
-    let _ = ready.send(Ok((channels, rate)));
+    let _ = ready.send(Ok((channels, rate, output_id)));
     // Returns on stop, cancel, or when the Recorder is dropped without either.
     let _ = stop.recv();
     drop(stream);
@@ -185,10 +197,11 @@ fn open(
     samples: Shared,
     invalid: Arc<AtomicBool>,
     on_level: Box<dyn Fn(f32) + Send + 'static>,
-) -> Result<(cpal::Stream, u16, u32), String> {
+) -> Result<(cpal::Stream, u16, u32, Option<String>), String> {
     let host = cpal::default_host();
     let system = matches!(source, Source::System);
     let describe = |e: cpal::Error| describe(e, system);
+    let mut output_id = None;
     let (device, supported) = match source {
         Source::Mic(name) => {
             let device = pick_input(&host, name.as_deref())?;
@@ -199,6 +212,11 @@ fn open(
             let device = host
                 .default_output_device()
                 .ok_or_else(|| "No system audio device found".to_string())?;
+            let macos = cfg!(target_os = "macos");
+            tap_check(macos && device.supports_input())?;
+            if macos {
+                output_id = device_key(&device);
+            }
             let supported = device.default_output_config().map_err(describe)?;
             (device, supported)
         }
@@ -222,7 +240,34 @@ fn open(
     }
     .map_err(describe)?;
     stream.play().map_err(describe)?;
-    Ok((stream, supported.channels(), supported.sample_rate()))
+    Ok((
+        stream,
+        supported.channels(),
+        supported.sample_rate(),
+        output_id,
+    ))
+}
+
+// cpal taps an output device only when it has no inputs; otherwise it records that device's own microphone.
+fn tap_check(output_has_inputs: bool) -> Result<(), String> {
+    if output_has_inputs {
+        return Err(HEADSET_OUTPUT.into());
+    }
+    Ok(())
+}
+
+// Kept in memory only: ids and names never reach the log.
+fn device_key(device: &cpal::Device) -> Option<String> {
+    device.id().ok().map(|id| id.to_string())
+}
+
+fn default_output_id() -> Option<String> {
+    device_key(&cpal::default_host().default_output_device()?)
+}
+
+// An id that cannot be read on either side is no change; a vanished device raises its own stream error.
+fn output_changed(opened: Option<&str>, now: Option<&str>) -> bool {
+    matches!((opened, now), (Some(a), Some(b)) if a != b)
 }
 
 // An unknown or unplugged device name falls back to the system default.
@@ -335,6 +380,22 @@ mod tests {
         assert!(!ends_stream(ErrorKind::DeviceChanged));
         assert!(is_transient(ErrorKind::Xrun));
         assert!(!is_transient(ErrorKind::StreamInvalidated));
+    }
+
+    #[test]
+    fn the_default_output_moving_is_seen_only_between_two_known_ids() {
+        assert!(output_changed(Some("a"), Some("b")));
+        assert!(!output_changed(Some("a"), Some("a")));
+        assert!(!output_changed(None, Some("b")));
+        assert!(!output_changed(Some("a"), None));
+        assert!(!output_changed(None, None));
+    }
+
+    #[test]
+    fn an_output_with_its_own_microphone_is_refused_with_a_next_step() {
+        let err = tap_check(true).unwrap_err();
+        assert!(err.ends_with('.') && err.contains("speakers"), "{err}");
+        assert!(tap_check(false).is_ok());
     }
 
     #[test]

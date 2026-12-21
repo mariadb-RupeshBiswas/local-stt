@@ -6,6 +6,39 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-21
+
+### Added
+
+- Words list (Settings): "heard -> write" replacements fix names and terms Whisper keeps getting
+  wrong, and a vocabulary list gives Whisper spelling hints. Replacements are case-insensitive and
+  whole-word; a transcript that only repeats the vocabulary is dropped instead of pasted. Both lists
+  stay out of logs and the diagnostic report (only their counts appear).
+- Cancel a model download (Model tab, summary models, setup) and Stop a running summary. A stopped
+  download keeps its partial file and resumes where it left off.
+- Search covers the whole note transcript, not just the title, with a snippet of the match, and
+  History search covers every saved dictation, not only the newest 500.
+- Windows: local-stt appears in Settings > Installed apps, with an Uninstall button (quit local-stt from the tray first).
+- A What's new page on the website, with an Atom feed.
+
+### Changed
+
+- Losing the microphone mid-dictation now transcribes what was already said (about 1 s of speech
+  or more) and puts it on the clipboard to paste, instead of discarding it.
+- A clip with only a click or a breath (under about 120 ms of speech) says "No speech heard" instead of
+  pasting a made-up phrase.
+- A failed model download shows a plain reason and next step instead of curl's error text, and
+  retries up to 3 times when it can resume. README lists the hosts to allow behind a firewall.
+- A busy clipboard is retried; if copying still fails, the text is saved in History.
+- macOS notes: when the default output device changes mid-call (AirPods, a dock), the call side
+  reopens on the new device, and a headset that is also the output no longer records your own mic
+  as the call. A capture that stays lost shows a notice.
+- Running `uvx local-stt` no longer replaces a newer installed copy with an older one.
+- Uninstall refuses while the app is running, and the PATH hint shows on first install when needed.
+- Accessibility: focus stays put when a panel refreshes, History and Notes show a Try again state
+  when they cannot load, result counts are announced, Windows High Contrast is supported, and the
+  call toast has a solid background and readable button on Windows.
+
 ## [0.14.7] - 2026-12-21
 
 ### Changed

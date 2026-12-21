@@ -30,6 +30,7 @@ extern "C" {
         lang: *const c_char,
         threads: c_int,
         abortable: c_int,
+        prompt: *const c_char,
         out: *mut c_char,
         out_len: c_int,
     ) -> c_int;
@@ -154,10 +155,11 @@ fn transcribe_raw(
     lang: &CStr,
     threads: i32,
     abortable: bool,
+    hint: Option<&CStr>,
 ) -> Result<String, String> {
     let n = c_int::try_from(pcm.len()).map_err(|_| "audio is too long".to_string())?;
     let mut out = vec![0u8; OUT_LEN];
-    // SAFETY: ctx is a live context, pcm and out are valid for the lengths passed, lang is NUL-terminated.
+    // SAFETY: ctx is a live context, pcm and out are valid for the lengths passed, lang and hint (or null) are NUL-terminated.
     let rc = unsafe {
         lstt_transcribe(
             ctx,
@@ -167,6 +169,7 @@ fn transcribe_raw(
             lang.as_ptr(),
             threads,
             abortable as c_int,
+            hint.map_or(std::ptr::null(), CStr::as_ptr),
             out.as_mut_ptr() as *mut c_char,
             OUT_LEN as c_int,
         )
@@ -237,19 +240,55 @@ impl Engine {
     }
 
     pub fn transcribe(&self, pcm_16k: &[f32], opts: &Opts) -> Result<String, String> {
-        self.run(pcm_16k, opts, false)
+        self.run(pcm_16k, opts, false, None)
+    }
+
+    /// `transcribe` with spelling hints (names and terms) given to Whisper as its prompt.
+    pub fn transcribe_hinted(
+        &self,
+        pcm_16k: &[f32],
+        opts: &Opts,
+        hint: &str,
+    ) -> Result<String, String> {
+        self.run(pcm_16k, opts, false, Some(hint))
     }
 
     /// A live preview pass that stops early when `abort_previews(true)` is called.
     pub fn transcribe_preview(&self, pcm_16k: &[f32], opts: &Opts) -> Result<String, String> {
-        self.run(pcm_16k, opts, true)
+        self.run(pcm_16k, opts, true, None)
     }
 
-    fn run(&self, pcm_16k: &[f32], opts: &Opts, abortable: bool) -> Result<String, String> {
+    /// `transcribe_preview` with spelling hints.
+    pub fn transcribe_preview_hinted(
+        &self,
+        pcm_16k: &[f32],
+        opts: &Opts,
+        hint: &str,
+    ) -> Result<String, String> {
+        self.run(pcm_16k, opts, true, Some(hint))
+    }
+
+    fn run(
+        &self,
+        pcm_16k: &[f32],
+        opts: &Opts,
+        abortable: bool,
+        hint: Option<&str>,
+    ) -> Result<String, String> {
         let lang = CString::new(opts.language.as_str())
             .map_err(|_| "language contains a NUL byte".to_string())?;
         let threads = i32::try_from(opts.threads).unwrap_or(i32::MAX);
-        transcribe_raw(self.ctx, pcm_16k, opts.translate, &lang, threads, abortable)
+        // A hint that cannot be passed (a NUL byte) is skipped; the words list is cleaned before it gets here.
+        let hint = hint.and_then(|h| CString::new(h).ok());
+        transcribe_raw(
+            self.ctx,
+            pcm_16k,
+            opts.translate,
+            &lang,
+            threads,
+            abortable,
+            hint.as_deref(),
+        )
     }
 }
 
@@ -341,6 +380,7 @@ extern "C" {
     fn lstt_llm_load(path: *const c_char, gpu_layers: c_int) -> *mut c_void;
     fn lstt_llm_free(model: *mut c_void);
     fn lstt_llm_set_abort(on: c_int);
+    fn lstt_llm_get_abort() -> c_int;
     fn lstt_llm_generate(
         model: *mut c_void,
         prompt: *const c_char,
@@ -426,6 +466,12 @@ impl Llm {
 pub fn abort_llm(on: bool) {
     // SAFETY: sets an atomic flag in the shim; no pointers involved.
     unsafe { lstt_llm_set_abort(c_int::from(on)) }
+}
+
+/// True while a stop is pending, so the steps around a summary can end before the next one starts.
+pub fn llm_abort_requested() -> bool {
+    // SAFETY: reads an atomic flag in the shim; no pointers involved.
+    unsafe { lstt_llm_get_abort() != 0 }
 }
 
 impl Drop for Llm {

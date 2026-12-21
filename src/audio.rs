@@ -4,6 +4,7 @@ pub const SILENCE_RMS: f32 = 0.01;
 
 // 30 ms at 16 kHz, the rate every clip is resampled to before the silence check.
 const WINDOW: usize = 480;
+const WINDOW_MS: u64 = 30;
 
 pub fn to_mono(interleaved: &[f32], channels: u16) -> Vec<f32> {
     if channels <= 1 {
@@ -46,6 +47,23 @@ pub fn rms(frame: &[f32]) -> f32 {
 // Expects 16 kHz input; any window at or above the threshold counts as speech.
 pub fn is_silent(samples: &[f32], threshold: f32) -> bool {
     samples.chunks(WINDOW).all(|w| rms(w) < threshold)
+}
+
+/// Milliseconds of 16 kHz audio in windows at or above the speech level; a click is a few, a word is many.
+pub fn voiced_ms(samples: &[f32], threshold: f32) -> u64 {
+    let voiced = samples
+        .chunks(WINDOW)
+        .filter(|w| rms(w) >= threshold)
+        .count();
+    voiced as u64 * WINDOW_MS
+}
+
+// Four windows: a spoken "yes" or "no" measures 240 to 270 ms; a click is one or two windows.
+const MIN_DICTATION_VOICED_MS: u64 = 4 * WINDOW_MS;
+
+/// False for a clip with too little speech-level audio to be a word (a key click, a cough).
+pub fn has_enough_voice(samples: &[f32], threshold: f32) -> bool {
+    voiced_ms(samples, threshold) >= MIN_DICTATION_VOICED_MS
 }
 
 #[cfg(test)]
@@ -91,5 +109,48 @@ mod tests {
     fn speech_not_silent() {
         let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
         assert!(!is_silent(&tone, SILENCE_RMS));
+    }
+
+    fn tone(ms: usize) -> Vec<f32> {
+        (0..ms * 16)
+            .map(|i| (i as f32 * 0.05).sin() * 0.3)
+            .collect()
+    }
+
+    #[test]
+    fn voiced_time_counts_only_loud_windows() {
+        // Whole windows of quiet on both sides, so the tone lines up with the window grid.
+        let mut clip = vec![0.0; WINDOW * 33];
+        clip.extend(tone(300));
+        clip.extend(vec![0.0; WINDOW * 33]);
+        assert_eq!(voiced_ms(&clip, SILENCE_RMS), 300);
+        assert_eq!(voiced_ms(&[], SILENCE_RMS), 0);
+        assert_eq!(voiced_ms(&vec![0.001; 16_000], SILENCE_RMS), 0);
+    }
+
+    #[test]
+    fn a_click_in_silence_is_not_enough_voice() {
+        let mut clip = vec![0.0; 16_000];
+        // One loud 30 ms window: passes is_silent, fails the voiced-time check.
+        clip[8_000..8_480].fill(0.5);
+        assert!(!is_silent(&clip, SILENCE_RMS));
+        assert!(!has_enough_voice(&clip, SILENCE_RMS));
+    }
+
+    #[test]
+    fn a_short_spoken_word_is_enough_voice() {
+        assert!(has_enough_voice(&tone(600), SILENCE_RMS));
+        assert!(has_enough_voice(&tone(270), SILENCE_RMS));
+        assert!(has_enough_voice(&tone(240), SILENCE_RMS));
+        assert!(has_enough_voice(&tone(120), SILENCE_RMS));
+        assert!(!has_enough_voice(&tone(90), SILENCE_RMS));
+        assert!(!has_enough_voice(&[], SILENCE_RMS));
+    }
+
+    #[test]
+    fn a_two_window_click_is_still_rejected() {
+        let mut clip = vec![0.0; 16_000];
+        clip[8_000..8_960].fill(0.5);
+        assert!(!has_enough_voice(&clip, SILENCE_RMS));
     }
 }

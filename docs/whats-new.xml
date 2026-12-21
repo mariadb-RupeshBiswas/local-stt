@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+  <title>local-stt: what's new</title>
+  <subtitle>Release notes for local-stt, the free offline dictation app for Mac and Windows.</subtitle>
+  <link rel="self" type="application/atom+xml" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml"/>
+  <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html"/>
+  <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml</id>
+  <updated>2026-12-21T01:00:00Z</updated>
+  <author><name>local-stt</name></author>
+  <icon>https://mariadb-rupeshbiswas.github.io/local-stt/icon.svg</icon>
+  <entry>
+    <title>0.15.0: stop what you started, find anything you said, keep your words when something goes wrong</title>
+    <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-15-0"/>
+    <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-15-0</id>
+    <updated>2026-12-21T01:00:00Z</updated>
+    <summary>Stop a model download or a note summary, search every saved dictation and note, add your own word replacements and vocabulary hints, and keep your speech when the microphone drops or the clipboard is busy.</summary>
+  </entry>
+  <entry>
+    <title>0.14.7: libraries updated to clear three published security advisories</title>
+    <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-14-7"/>
+    <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-14-7</id>
+    <updated>2026-12-21T00:00:00Z</updated>
+    <summary>A maintenance release: Tauri 2.13.1 and serde_json 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Nothing looks different and nothing needs changing on your side.</summary>
+  </entry>
+</feed>
