@@ -6,6 +6,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-21
+
 ### Added
 
 - Note folders: file a note in a folder from the note's Folder box (existing folders are offered as

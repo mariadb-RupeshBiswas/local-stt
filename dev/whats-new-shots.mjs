@@ -47,6 +47,16 @@ async function pillShot(page, label, state) {
   await page.waitForTimeout(700);
 }
 
+// Scrolls a target to the middle of its pane so the capture shows it with context.
+async function centre(page, selector, block = "center") {
+  await page.locator(selector).first().evaluate((el, block) => {
+    el.scrollIntoView({ block });
+    // the tab bar stays pinned on top, so a target scrolled to the start needs room below it
+    if (block === "start") { let p = el.parentElement; while (p && p.scrollTop === 0) p = p.parentElement; if (p) p.scrollTop -= 70; }
+  }, block);
+  await page.waitForTimeout(300);
+}
+
 // Each shot: where to load, what must exist, what to do, what to box. Targets are Playwright selectors.
 const SHOTS = [
   {
@@ -123,6 +133,45 @@ const SHOTS = [
     needs: ["button:text-is('Cancel')"],
     clip: ".pv-window",
     marks: [{ target: "button:text-is('Cancel')", title: "Stop a download you started by mistake", sub: "It resumes later where it left off", side: "left" }],
+  },
+  {
+    id: "whisper-base",
+    alt: "The Model tab with Whisper Base, a 56 MB model for older or low-memory PCs",
+    url: "?view=main&tab=model&scheme=light&version=0.16.0",
+    prepare: (page) => centre(page, ".mrow:has-text('Base')"),
+    needs: [".mrow:has-text('Base')"],
+    clip: ".pv-window",
+    marks: [{ target: ".mrow:has-text('Base')", title: "Whisper Base for older PCs", sub: "56 MB, runs on 2 GB of memory", side: "below" }],
+  },
+  {
+    id: "insights-month",
+    alt: "Insights: this month's words, active days and best day, with the change against last month, above a calendar of words per day",
+    url: "?view=main&tab=insights&scheme=light&version=0.16.0",
+    prepare: (page) => centre(page, ".group-title:has-text('so far')", "start"),
+    needs: [".ins-card:has-text('Active days')", ".cal"],
+    clip: ".pv-window",
+    marks: [
+      { target: ".ins-card:has-text('Active days')", title: "Your month so far", sub: "Compared with last month", side: "below" },
+      { target: ".cal", title: "Every day for 26 weeks", sub: "Darker means more words", side: "below" },
+    ],
+  },
+  {
+    id: "where-you-dictate",
+    alt: "Insights, Where you dictate: the five apps you dictate into most, by words",
+    url: "?view=main&tab=insights&scheme=light&version=0.16.0",
+    prepare: (page) => centre(page, ".apps-list"),
+    needs: [".apps-list"],
+    clip: ".pv-window",
+    marks: [{ target: ".apps-list", title: "Where your words go", sub: "Only app names are kept; switch it off any time", side: "below" }],
+  },
+  {
+    id: "notes-folders",
+    alt: "Notes with folder chips above the list: pick a folder to see only its notes",
+    url: "?view=main&tab=notes&scheme=light&folders=1&version=0.16.0",
+    prepare: (page) => centre(page, ".note-folders"),
+    needs: [".note-folders"],
+    clip: ".pv-window",
+    marks: [{ target: ".note-folders", title: "Folders for your notes", sub: "Pick one to see only its notes", side: "below" }],
   },
 ];
 
