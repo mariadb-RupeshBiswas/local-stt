@@ -18,7 +18,7 @@ body:
     id: os
     attributes:
       label: Operating system
-      options: [macOS (Apple Silicon), macOS (Intel), Windows 11, Windows 10, Other]
+      options: [macOS (Apple Silicon), Windows 11, Windows 10, Other]
     validations:
       required: true
   - type: dropdown
@@ -29,6 +29,8 @@ body:
         - "Dictation: shortcut, recording or paste"
         - History
         - Meeting notes
+        - Note summaries
+        - Insights
         - Model download
         - "Install, update or start at login"
         - Settings

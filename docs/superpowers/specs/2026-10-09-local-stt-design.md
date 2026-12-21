@@ -1,6 +1,8 @@
 # local-stt: design
 
-Date: 2026-10-09. Status: draft for review.
+> Historical record, written 9 Oct 2026 before the code. The app has changed since (notes, summaries, insights, call detection, Words list, Windows GPU); read [the architecture tour](../../architecture.md) and the [CHANGELOG](../../../CHANGELOG.md) for how it works today.
+
+Date: 2026-10-09. Status (at the time): draft for review.
 
 ## Goal
 

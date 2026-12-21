@@ -9,8 +9,7 @@ whisper.cpp compiled in, shipped as a Python wheel through maturin so `uvx local
 
 - Design guide (look, words, code and security design): `docs/design-guide.md`
 - Architecture tour for newcomers (threads, data flow, files): `docs/architecture.md`
-- Design spec: `docs/superpowers/specs/2026-10-09-local-stt-design.md`
-- Implementation plan: `docs/superpowers/plans/2026-10-09-local-stt.md`
+- Historical design notes and the original build plan (Oct 2026, not current behaviour; the code and CHANGELOG win): `docs/superpowers/`
 
 ## Commands
 
@@ -19,12 +18,14 @@ whisper.cpp compiled in, shipped as a Python wheel through maturin so `uvx local
 | Build | `cargo build` |
 | Unit tests | `cargo test --lib --bins` |
 | Engine tests | `LOCAL_STT_TEST_MODEL=<path to ggml-small-q5_1.bin> cargo test --release --test engine` |
+| Voice tests | `LOCAL_STT_TEST_VOICE_MODEL=<path to 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx> cargo test --release --test voices` (add `LOCAL_STT_TEST_VOICE_CLIPS=<folder of <speaker>-<n>.wav>` for recorded speech) |
 | Summary tests | `LOCAL_STT_TEST_SUMMARY_MODEL=<path to a summary model .gguf> cargo test --release --test summary` (add `LOCAL_STT_TEST_SUMMARY_NOTE=<saved note .json>` for a real call) |
 | Lint | `cargo fmt --all --check && cargo clippy --all-targets -- -D warnings` |
 | Wheel | `uvx maturin build --release` then `uvx --from target/wheels/<file>.whl local-stt` |
 | UI checks | `cd dev/ui-tests && npm ci --ignore-scripts && npm test` (headless Chrome against `dev/preview.html`) |
 | Workflow audit | `uvx zizmor .github/workflows` |
 | Hardware report | `cargo run -- doctor` |
+| Dictation speed per model and thread count | `LOCAL_STT_BENCH_MODELS="<model.bin>;<model.bin>" cargo run --release --example bench` |
 | Note pipeline on real audio (macOS, needs mic and System Audio permission) | `cargo run --release --example note_probe -- 20` while something plays |
 
 Clone with `--recurse-submodules`; whisper.cpp lives in `vendor/whisper.cpp` pinned to a release commit, and
@@ -47,25 +48,25 @@ stderr in the terminal). `LOCAL_STT_REPLACES` is set by an update on the new cop
 | `src/state.rs` | Pure recording state machine (hold / toggle / cancel) |
 | `src/overlay.rs` | Recording pill window and multi-monitor geometry |
 | `src/commands.rs` | Commands the UI may call |
-| `src/engine.rs`, `shim.cpp`, `voice_shim.c` | whisper.cpp through a small C ABI shim (C++ only to stop exceptions), plus the stderr redirect; sherpa-onnx voice fingerprints (Mac with Apple silicon) |
+| `src/engine.rs`, `shim.cpp`, `voice_shim.c` | whisper.cpp through a small C ABI shim (C++ only to stop exceptions), plus the stderr redirect; sherpa-onnx voice fingerprints (Mac with Apple silicon and Windows x64) |
 | `src/recorder.rs`, `src/audio.rs`, `src/sound.rs` | Microphone capture, resampling, level, cues |
-| `src/hotkey/` | Combo matching (pure) and OS keyboard hooks |
+| `src/hotkey/` | Combo matching (pure), OS keyboard hooks, and clashes with shortcuts the system already uses (`clash.rs`) |
 | `src/output/` | Synthetic paste keystroke; Windows console detach |
 | `src/summary/`, `llm_shim.cpp` | Note summaries: model catalog and hardware fit, the part-by-part writer with its grammar, background download and run |
-| `src/notes/` | Meeting notes: store (`mod.rs`), segmenter, tidy pass, recording session, voices (telling speakers apart), call names (`callnames/`: names and the active speaker from Zoom, Meet, Teams and Slack), echo cancellation (`echo.rs`) |
+| `src/notes/` | Meeting notes: store (`mod.rs`), segmenter, tidy pass, recording session, voices (telling speakers apart), your own voice fingerprint (`myvoice.rs`, Learn my voice), call names (`callnames/`: names and the active speaker from Zoom, Meet, Teams and Slack), echo cancellation (`echo.rs`) |
 | `src/insights/`, `src/localtime/` | Insights: workday streak and freezes (pure), word counts and part-of-speech tagger, `insights.json`; local date and hour from the OS |
 | `src/meeting/` | Call detection: who holds the microphone (Core Audio on Mac, ConsentStore on Windows), which apps and browser pages count as calls, the once-per-call detector, the toast window (`toast.rs`, `ui/toast.js`) |
 | `src/focus/` | The focused window's centre, so the pill shows on that screen |
 | `src/diag.rs` | Troubleshooting log, panic hook, stderr capture, diagnostic report |
 | `src/hwprobe/` | RAM, CPU, GPU, disk |
-| `src/power/` | Opt out of Windows power throttling, so background work keeps full speed |
+| `src/power/` | Opt out of Windows power throttling, so background work keeps full speed; reports what slows transcription |
 | `src/models.rs`, `src/download.rs` | Model catalog, hardware fit, verified downloads |
-| `src/config.rs`, `src/history.rs`, `src/paths.rs` | Local files |
+| `src/config.rs`, `src/history.rs`, `src/paths.rs`, `src/datamove.rs` | Local files; the one-time move of the Windows data folder from Roaming to Local app data |
 | `src/format.rs`, `src/clipboard.rs` | Smart formatting of transcripts; private clipboard writes |
 | `src/install.rs`, `src/autostart.rs`, `src/update.rs` | Install, hand-off and reinstall; start at login; update check and install |
 | `src/instance.rs`, `src/proc.rs`, `src/demo.rs` | One running copy, console-free child processes, the scripted demo |
-| `ui/` | Plain HTML/CSS/JS for the pill and the main window (no bundler); everything here ships |
-| `dev/` | Browser preview with a mock Tauri bus, and the UI checks; never shipped |
+| `ui/` | Plain HTML/CSS/JS for the pill, the main window, the live transcript popover and the call toast (no bundler); everything here ships |
+| `dev/` | Browser preview with a mock Tauri bus and the UI checks; release, signing, version and model-provenance scripts; the Windows end-to-end check; screenshot capture and annotation; never shipped |
 
 ## Design principles
 

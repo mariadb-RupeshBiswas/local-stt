@@ -1,6 +1,8 @@
 # Note Taker: design
 
-Status: phase 1 built in PR #2 (2026-10-10); phases 2 to 5 wait on the owner's decisions below. Branch `feature/note-taker`, stacked on `feature/dictation-app`.
+> Historical record, written 10 Oct 2026 before the code. Every phase has shipped and the app has changed since; read [the architecture tour](../../architecture.md) and the [CHANGELOG](../../../CHANGELOG.md) for how it works today.
+
+Status (at the time): phase 1 built in PR #2 (2026-10-10); phases 2 to 5 waited on the owner's decisions below. Branch `feature/note-taker`, stacked on `feature/dictation-app`.
 
 ## Goal
 

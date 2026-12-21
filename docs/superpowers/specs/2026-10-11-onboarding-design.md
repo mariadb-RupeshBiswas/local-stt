@@ -1,6 +1,8 @@
 # First-run onboarding: design
 
-Status: draft, 2026-10-11. Branch `feature/onboarding`, stacked on `feature/insights`.
+> Historical record, written 11 Oct 2026 before the code. Setup has changed since (it now has six steps); read [the architecture tour](../../architecture.md) and the [CHANGELOG](../../../CHANGELOG.md) for how it works today.
+
+Status (at the time): draft, 2026-10-11. Branch `feature/onboarding`, stacked on `feature/insights`.
 
 ## Goal
 

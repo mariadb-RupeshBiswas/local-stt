@@ -458,7 +458,7 @@
       downloading: params.get("downloading") || null,
       autostartEnabled: false,
       inputs: params.get("inputs") === "none" ? [] : ["MacBook Air Microphone", "USB Audio Device"],
-      version: "0.1.0",
+      version: params.get("version") || "0.1.0",
       platform: platform,
       hotkeyDisplay: comboText(hold),
       toggleDisplay: toggle ? comboText(toggle) : null,
