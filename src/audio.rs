@@ -1,7 +1,5 @@
 //! Pure audio helpers: downmix, resample, level and silence checks.
 
-use crate::notes::segmenter::MIN_SPEECH_FRAMES;
-
 pub const SILENCE_RMS: f32 = 0.01;
 
 // 30 ms at 16 kHz, the rate every clip is resampled to before the silence check.
@@ -60,9 +58,12 @@ pub fn voiced_ms(samples: &[f32], threshold: f32) -> u64 {
     voiced as u64 * WINDOW_MS
 }
 
-/// False for a clip whose speech-level audio is shorter than a note segment needs (a key click, a cough).
+// Four windows: a spoken "yes" or "no" measures 240 to 270 ms; a click is one or two windows.
+const MIN_DICTATION_VOICED_MS: u64 = 4 * WINDOW_MS;
+
+/// False for a clip with too little speech-level audio to be a word (a key click, a cough).
 pub fn has_enough_voice(samples: &[f32], threshold: f32) -> bool {
-    voiced_ms(samples, threshold) >= MIN_SPEECH_FRAMES as u64 * WINDOW_MS
+    voiced_ms(samples, threshold) >= MIN_DICTATION_VOICED_MS
 }
 
 #[cfg(test)]
@@ -137,10 +138,19 @@ mod tests {
     }
 
     #[test]
-    fn speech_length_is_enough_voice_and_the_limit_is_the_segmenter_s() {
+    fn a_short_spoken_word_is_enough_voice() {
         assert!(has_enough_voice(&tone(600), SILENCE_RMS));
-        assert!(has_enough_voice(&tone(300), SILENCE_RMS));
-        assert!(!has_enough_voice(&tone(270), SILENCE_RMS));
+        assert!(has_enough_voice(&tone(270), SILENCE_RMS));
+        assert!(has_enough_voice(&tone(240), SILENCE_RMS));
+        assert!(has_enough_voice(&tone(120), SILENCE_RMS));
+        assert!(!has_enough_voice(&tone(90), SILENCE_RMS));
         assert!(!has_enough_voice(&[], SILENCE_RMS));
+    }
+
+    #[test]
+    fn a_two_window_click_is_still_rejected() {
+        let mut clip = vec![0.0; 16_000];
+        clip[8_000..8_960].fill(0.5);
+        assert!(!has_enough_voice(&clip, SILENCE_RMS));
     }
 }
