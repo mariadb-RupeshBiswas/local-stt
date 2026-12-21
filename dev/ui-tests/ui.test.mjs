@@ -2565,7 +2565,7 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   await panel.getByRole("textbox", { name: "Write instead, replacement 1" }).fill("going to");
   await page.keyboard.press("Tab");
   await page.waitForTimeout(250);
-  check("a complete pair saves through set_config with both sides trimmed", JSON.stringify(await saves()) === JSON.stringify(['set_config:{"word_replacements":[{"from":"gonna","to":"going to"}]}']), await saves());
+  check("a complete pair saves through set_config with the heard side trimmed", JSON.stringify(await saves()) === JSON.stringify(['set_config:{"word_replacements":[{"from":"gonna","to":"going to"}]}']), await saves());
   await panel.getByRole("button", { name: "Add Replacement" }).click();
   await panel.getByRole("textbox", { name: "Heard, replacement 2" }).fill("<b>x</b>");
   await panel.getByRole("textbox", { name: "Write instead, replacement 2" }).fill("<i>y</i>");
@@ -2606,6 +2606,32 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   const panel = page.locator("#panel-settings");
   const values = await panel.locator(".pair-input").evaluateAll((els) => els.map((e) => e.value));
   check("saved replacements and vocabulary show on load", values.join("|") === "gonna|going to|my email|hi@example.test" && (await panel.getByRole("textbox", { name: "Vocabulary, one word or phrase per line" }).inputValue()) === "Kubernetes\nPriya Shah");
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1200&words=del", { tall: true });
+  const panel = page.locator("#panel-settings");
+  const saves = () => page.evaluate(() => window.__cfg.filter((c) => c.startsWith("set_config:") && c.includes("word_replacements")));
+  const values = await panel.locator(".pair-input").evaluateAll((els) => els.map((e) => e.value));
+  check("a saved delete rule shows with an empty Write side", values.join("|") === "gonna|going to|you know|", values);
+  check("the Write box says an empty one removes the words", (await panel.getByRole("textbox", { name: "Write instead, replacement 2" }).getAttribute("placeholder")) === "Empty removes the words");
+  await panel.getByRole("textbox", { name: "Write instead, replacement 1" }).fill("  going to  ");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("an unrelated edit keeps the saved delete rule and leaves the written side untrimmed", JSON.stringify(await saves()) === JSON.stringify(['set_config:{"word_replacements":[{"from":"gonna","to":"  going to  "},{"from":"you know","to":""}]}']), await saves());
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  await panel.getByRole("textbox", { name: "Heard, replacement 3" }).fill("um");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(150);
+  check("a new row with only Heard typed is not saved yet", (await saves()).length === 1, await saves());
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(250);
+  check("leaving Write empty saves the new row as a delete rule", (await saves()).slice(-1)[0] === 'set_config:{"word_replacements":[{"from":"gonna","to":"  going to  "},{"from":"you know","to":""},{"from":"um","to":""}]}', await saves());
+  await panel.getByRole("button", { name: "Add Replacement" }).click();
+  await panel.getByRole("textbox", { name: "Write instead, replacement 4" }).fill("x");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(150);
+  check("a new row with nothing heard is never saved", (await saves()).length === 2, await saves());
   await ctx.close();
 }
 {

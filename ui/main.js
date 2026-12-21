@@ -2810,19 +2810,19 @@
 
     function savedPairs() {
       var rows = cfg().word_replacements;
-      return Array.isArray(rows) ? rows.map(function (r) { return { from: String(r && r.from || ""), to: String(r && r.to || "") }; }) : [];
+      return Array.isArray(rows) ? rows.map(function (r) { return { from: String(r && r.from || ""), to: String(r && r.to || ""), armed: true }; }) : [];
     }
 
-    // a pair is saved once both sides are filled, so a half-typed row never rewrites what you say
+    // an empty Write side is a delete rule: kept once saved or left through, so a half-typed new row never drops words
     function pairsToSave(rows) {
-      return rows.filter(function (r) { return r.from.trim() !== "" && r.to.trim() !== ""; }).map(function (r) { return { from: r.from.trim(), to: r.to.trim() }; });
+      return rows.filter(function (r) { return r.from.trim() !== "" && (r.armed || r.to !== ""); }).map(function (r) { return { from: r.from.trim(), to: r.to }; });
     }
 
     function replacementsControl() {
       var draft = savedPairs();
       var list = h("ul", { class: "pairs", "aria-label": "Replacements" });
       var add = h("button", { class: "btn", type: "button", text: "Add Replacement", "data-focus": "add", onclick: function () {
-        draft.push({ from: "", to: "" });
+        draft.push({ from: "", to: "", armed: false });
         build("from-" + (draft.length - 1));
       } });
       var full = h("span", { class: "words-full", hidden: true, text: "That is the most you can keep (" + WORDS_MAX + ")." });
@@ -2837,14 +2837,23 @@
       }
 
       function field(i, key, placeholder, label) {
+        var row = draft[i];
         var input = h("input", { class: "ob-input pair-input", type: "text", maxlength: String(WORD_CHARS), placeholder: placeholder, autocomplete: "off", spellcheck: "false",
-          "aria-label": label + ", replacement " + (i + 1), "data-focus": key + "-" + i, value: draft[i][key] });
+          "aria-label": label + ", replacement " + (i + 1), "data-focus": key + "-" + i, value: row[key] });
         input.addEventListener("change", function () {
-          var value = input.value.trim();
+          // the heard side is trimmed like the app does; the written side keeps its spaces
+          var value = key === "from" ? input.value.trim() : input.value;
           input.value = value;
-          draft[i][key] = value;
+          row[key] = value;
           if (unsaved()) save();
         });
+        if (key === "to") {
+          input.addEventListener("blur", function () {
+            if (row.armed || draft.indexOf(row) === -1) return;
+            row.armed = true;
+            if (unsaved()) save();
+          });
+        }
         input.addEventListener("keydown", function (event) { if (event.key === "Enter") input.blur(); });
         return input;
       }
@@ -2858,7 +2867,7 @@
               build(draft.length ? "rm-" + Math.min(i, draft.length - 1) : "add");
               if (unsaved()) save();
             } }, icon("trash"));
-          list.appendChild(h("li", { class: "pair" }, field(i, "from", "Heard", "Heard"), h("span", { class: "pair-arrow", "aria-hidden": "true" }, icon("chevron")), field(i, "to", "Write", "Write instead"), remove));
+          list.appendChild(h("li", { class: "pair" }, field(i, "from", "Heard", "Heard"), h("span", { class: "pair-arrow", "aria-hidden": "true" }, icon("chevron")), field(i, "to", "Empty removes the words", "Write instead"), remove));
         });
         add.disabled = draft.length >= WORDS_MAX;
         full.hidden = draft.length < WORDS_MAX;

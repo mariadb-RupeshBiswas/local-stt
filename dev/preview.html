@@ -415,8 +415,9 @@
         microphone: null, theme: "pill", show_overlay: true, overlay_pos: null, sounds: true,
         save_history: params.get("hist") !== "off", word_insights: true, learn_my_voice: true, autostart: false, model: "small",
         setup_done: !onboarding, user_name: params.get("name") || null,
-        // ?words=1 seeds two pairs and two words; ?words=200 fills the list to its limit
-        word_replacements: params.get("words") === "1" ? [{ from: "gonna", to: "going to" }, { from: "my email", to: "hi@example.test" }]
+        // ?words=1 seeds two pairs and two words; ?words=del seeds a pair and a delete rule; ?words=200 fills the list to its limit
+        word_replacements: params.get("words") === "del" ? [{ from: "gonna", to: "going to" }, { from: "you know", to: "" }]
+          : params.get("words") === "1" ? [{ from: "gonna", to: "going to" }, { from: "my email", to: "hi@example.test" }]
           : params.get("words") === "200" ? Array.from({ length: 200 }, function (_, i) { return { from: "heard " + i, to: "write " + i }; }) : [],
         vocabulary: params.get("words") === "1" ? ["Kubernetes", "Priya Shah"] : [],
         summaries: params.get("summaries") === "on" || params.get("summary") === "granite", echo_cancellation: true, detect_calls: true, speaking_border: false, use_gpu: true
