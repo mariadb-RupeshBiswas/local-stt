@@ -12,7 +12,9 @@ Thanks for helping make free, private speech-to-text better.
 ## Getting started
 
 Requirements: Rust (the version in `rust-toolchain.toml` installs automatically through
-rustup), CMake, and on macOS the Xcode Command Line Tools. The first build downloads
+rustup), CMake, on macOS the Xcode Command Line Tools, and on Windows the Visual Studio Build
+Tools (C++). For GPU support on Windows, install the LunarG Vulkan SDK so `VULKAN_SDK` is set;
+without it the build runs speech on the CPU only. The first build downloads
 sherpa-onnx's static library (about 18 MB on a Mac with Apple silicon, 89 MB on Windows x64,
 checksums pinned in `build.rs`); set
 `LOCAL_STT_SHERPA_LIB` to an unpacked copy's `lib` folder to build offline.
@@ -37,6 +39,8 @@ LOCAL_STT_TEST_MODEL="$HOME/Library/Application Support/local-stt/models/ggml-sm
   cargo test --release --test engine
 ```
 
+On Windows the model is in `%LOCALAPPDATA%\local-stt\models`.
+
 Build the Python wheel the way users get it:
 
 ```bash
@@ -50,6 +54,7 @@ uvx --from target/wheels/*.whl local-stt
 - `cargo fmt --all --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
+- `uvx zizmor .github/workflows` when you touch `.github/workflows/`
 - New behaviour comes with a test. UI changes include before and after screenshots.
 - Keep `unsafe` inside the platform modules, each block with a one-line `SAFETY:` comment.
 - Add a line to `CHANGELOG.md` under Unreleased.

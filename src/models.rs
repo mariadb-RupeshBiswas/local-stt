@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelId {
+    Base,
     Small,
     Medium,
     LargeV3,
@@ -24,7 +25,18 @@ pub struct ModelInfo {
     pub min_threads_without_gpu: u32,
 }
 
-pub const CATALOG: [ModelInfo; 3] = [
+pub const CATALOG: [ModelInfo; 4] = [
+    ModelInfo {
+        id: ModelId::Base,
+        label: "Whisper Base",
+        file: "ggml-base-q5_1.bin",
+        sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+        size_bytes: 59_707_625,
+        min_ram_gb: 2,
+        min_free_disk_gb: 0.2,
+        needs_gpu: false,
+        min_threads_without_gpu: 1,
+    },
     ModelInfo {
         id: ModelId::Small,
         label: "Whisper Small",
@@ -74,9 +86,10 @@ pub struct Fit {
 
 pub fn info(id: ModelId) -> &'static ModelInfo {
     match id {
-        ModelId::Small => &CATALOG[0],
-        ModelId::Medium => &CATALOG[1],
-        ModelId::LargeV3 => &CATALOG[2],
+        ModelId::Base => &CATALOG[0],
+        ModelId::Small => &CATALOG[1],
+        ModelId::Medium => &CATALOG[2],
+        ModelId::LargeV3 => &CATALOG[3],
     }
 }
 
@@ -106,8 +119,8 @@ pub fn delete(models_dir: &Path, id: ModelId) -> Result<(), String> {
 // Reasons a model does not fit; empty means supported.
 fn reasons_against(m: &ModelInfo, hw: &Hardware, downloaded: bool) -> Vec<String> {
     let mut reasons = Vec::new();
-    // Unknown RAM or disk blocks everything except the smallest model.
-    let unknown_ok = m.id == ModelId::Small;
+    // Unknown RAM or disk blocks everything except the two smallest models.
+    let unknown_ok = matches!(m.id, ModelId::Base | ModelId::Small);
     match hw.ram_gb {
         Some(ram) if ram < m.min_ram_gb => {
             reasons.push(format!(
@@ -165,7 +178,7 @@ pub fn evaluate(hw: &Hardware, models_dir: &Path) -> Vec<Fit> {
         fits.push(Fit {
             id: m.id,
             label: m.label.to_string(),
-            // MiB, which matches the 181 / 514 / 1031 labels in the spec.
+            // MiB, which matches the 181 / 514 / 1031 labels in the spec (Base is 56).
             size_mb: m.size_bytes / (1024 * 1024),
             supported: reasons.is_empty(),
             recommended: false,
@@ -174,11 +187,30 @@ pub fn evaluate(hw: &Hardware, models_dir: &Path) -> Vec<Fit> {
             reasons,
         });
     }
-    // Catalog is ordered small to large, so the last supported model is the largest.
-    if let Some(best) = fits.iter_mut().rev().find(|f| f.supported) {
+    // Catalog is ordered small to large, so the last supported model under the cap is the pick.
+    let cap = speed_cap(hw);
+    if let Some(best) = fits
+        .iter_mut()
+        .rev()
+        .find(|f| f.supported && cap.is_none_or(|c| position(f.id) <= position(c)))
+    {
         best.recommended = true;
     }
     fits
+}
+
+fn position(id: ModelId) -> usize {
+    CATALOG.iter().position(|m| m.id == id).unwrap_or(0)
+}
+
+// ponytail: thread count stands in for CPU speed; a one-off timing on first run would be exact.
+/// Without a usable GPU, speed decides: a 4-thread CPU took 47 s for 11 s of speech with Small, 12 s with Base.
+fn speed_cap(hw: &Hardware) -> Option<ModelId> {
+    match (hw.gpu_accel, hw.threads) {
+        (true, _) => None,
+        (false, threads) if threads >= 8 => Some(ModelId::Small),
+        (false, _) => Some(ModelId::Base),
+    }
 }
 
 #[cfg(test)]
@@ -218,12 +250,13 @@ mod tests {
         );
     }
     #[test]
-    fn windows_8gb_quad_core_gets_small_only() {
+    fn windows_8gb_quad_core_gets_base_recommended_and_small_still_offered() {
         let f = fits(&hw(Some(8), 4, false, Some(100.0)));
         assert!(f[0].supported && f[0].recommended);
-        assert!(!f[1].supported && f[1].reasons.iter().any(|r| r.contains("8 CPU threads")));
-        assert!(!f[2].supported && f[2].reasons.iter().any(|r| r.contains("16 GB RAM")));
-        assert!(f[2].reasons.iter().any(|r| r.contains("GPU")));
+        assert!(f[1].supported && !f[1].recommended);
+        assert!(!f[2].supported && f[2].reasons.iter().any(|r| r.contains("8 CPU threads")));
+        assert!(!f[3].supported && f[3].reasons.iter().any(|r| r.contains("16 GB RAM")));
+        assert!(f[3].reasons.iter().any(|r| r.contains("GPU")));
     }
     #[test]
     fn windows_gpu_lifts_medium_but_not_large() {
@@ -231,12 +264,12 @@ mod tests {
         h.os = "Windows".into();
         let f = fits(&h);
         assert!(
-            f[1].supported,
+            f[2].supported,
             "a Vulkan GPU replaces the 8-thread CPU floor for Medium"
         );
         assert!(
-            !f[2].supported
-                && f[2]
+            !f[3].supported
+                && f[3]
                     .reasons
                     .iter()
                     .any(|r| r.contains("not yet on Windows"))
@@ -251,13 +284,13 @@ mod tests {
     #[test]
     fn low_disk_blocks_download() {
         let f = fits(&hw(Some(32), 16, true, Some(1.0)));
-        assert!(!f[2].supported && f[2].reasons.iter().any(|r| r.contains("free disk")));
+        assert!(!f[3].supported && f[3].reasons.iter().any(|r| r.contains("free disk")));
     }
     #[test]
     fn unknown_ram_is_not_treated_as_zero() {
         let f = fits(&hw(None, 8, true, Some(100.0)));
         assert!(
-            f[0].supported,
+            f[1].supported,
             "small must stay usable when RAM could not be read"
         );
     }
@@ -310,7 +343,7 @@ mod tests {
     #[test]
     fn unknown_ram_and_disk_block_medium_and_large() {
         let f = fits(&hw(None, 12, true, None));
-        assert!(f[0].supported && !f[1].supported && !f[2].supported);
+        assert!(f[1].supported && !f[2].supported && !f[3].supported);
     }
     #[test]
     fn downloaded_model_skips_disk_check_and_is_flagged() {
@@ -318,15 +351,42 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(path(&dir, ModelId::Small), b"x").unwrap();
         let f = evaluate(&hw(Some(8), 4, false, Some(0.1)), &dir);
-        assert!(f[0].downloaded && f[0].supported);
-        assert!(!f[1].downloaded);
+        assert!(f[1].downloaded && f[1].supported);
+        assert!(!f[2].downloaded);
     }
     #[test]
     fn size_mb_matches_spec_labels() {
         let f = fits(&hw(Some(24), 12, true, Some(400.0)));
         assert_eq!(
             f.iter().map(|x| x.size_mb).collect::<Vec<_>>(),
-            vec![181, 514, 1031]
+            vec![56, 181, 514, 1031]
         );
+    }
+    #[test]
+    fn info_finds_each_catalog_entry_by_its_own_id() {
+        for m in CATALOG.iter() {
+            assert_eq!(info(m.id).id, m.id);
+        }
+    }
+    #[test]
+    fn base_fits_a_2_gb_pc_that_small_does_not() {
+        let f = fits(&hw(Some(2), 2, false, Some(10.0)));
+        assert!(f[0].supported && f[0].recommended && f[0].id == ModelId::Base);
+        assert!(!f[1].supported && f[1].reasons.iter().any(|r| r.contains("4 GB RAM")));
+    }
+    #[test]
+    fn unknown_ram_keeps_base_usable() {
+        assert!(fits(&hw(None, 2, false, None))[0].supported);
+    }
+    #[test]
+    fn a_fast_cpu_without_gpu_gets_small_not_medium() {
+        let f = fits(&hw(Some(32), 16, false, Some(400.0)));
+        assert!(f[2].supported && !f[2].recommended, "Medium stays offered");
+        assert!(f[1].recommended && f[1].id == ModelId::Small);
+    }
+    #[test]
+    fn a_gpu_still_gets_the_largest_supported() {
+        let f = fits(&hw(Some(16), 4, true, Some(400.0)));
+        assert!(f[3].supported && f[3].recommended);
     }
 }

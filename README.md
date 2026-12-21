@@ -1,8 +1,10 @@
 <div align="center">
 
+<img src="https://raw.githubusercontent.com/mariadb-RupeshBiswas/local-stt/main/icons/icon.png" alt="local-stt app icon" width="96" height="96">
+
 # local-stt
 
-**Free, private, offline speech-to-text for macOS and Windows.**
+**Free, private, offline dictation and speech-to-text for Mac and Windows.**
 Hold a shortcut, talk, let go: your words are typed into any app.
 Take meeting notes too: Zoom, Meet, Teams and Slack calls become a transcript with speaker names and a summary.
 A small Whisper model runs on your own laptop. No cloud, no account, no subscription. Free forever.
@@ -58,15 +60,15 @@ Every dictation is kept in a local history you can search and copy from. Click S
 | | macOS | Windows |
 |---|---|---|
 | Computer | Apple Silicon (M1 or later), macOS 11 or later | 64-bit PC, Windows 10 or 11 |
-| Memory | 4 GB for Whisper Small (more for larger models) | 4 GB for Whisper Small (more for larger models) |
+| Memory | 2 GB for Whisper Base, 4 GB for Whisper Small (more for larger models) | 2 GB for Whisper Base, 4 GB for Whisper Small (more for larger models) |
 | Disk | About 200 MB for the app and Whisper Small | About 200 MB for the app and Whisper Small |
 | Graphics | Built-in GPU, always used | Any GPU with a Vulkan driver (Intel, AMD, NVIDIA) is used when present; otherwise the CPU |
 | Internet | Once, to download the speech model | Once, to download the speech model |
 | Installer | [uv](https://docs.astral.sh/uv/getting-started/installation/) | [uv](https://docs.astral.sh/uv/getting-started/installation/) |
 
-**Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes (Mac) downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
+**Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
 
-**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it.
+**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `base`, `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it. Notes also need the voice model (`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`, from github.com); copy it into the same `models` folder the same way, or the other side of a call stays Others.
 
 > [!IMPORTANT]
 > **uv is the only thing you install yourself.** You do not need Python: if your computer has none, uv downloads its own copy the first time. Everything else, the speech model and the microphone and Accessibility permissions, is set up inside the app on first run.
@@ -138,10 +140,13 @@ If the emoji picker opens when you press Fn, set **System Settings > Keyboard > 
 
 ## Meeting notes
 
+![A meeting note with each voice told apart and a summary written on your computer](https://raw.githubusercontent.com/mariadb-RupeshBiswas/local-stt/main/docs/screenshots/main-notes.png)
+
 Open the **Notes** tab (or **New Note** in the menu bar or tray) when a call starts. local-stt records your microphone as **Me** and what your computer plays as **Others**, and turns both into a transcript on your computer while the call runs. Click **Stop** and the note is tidied: "uh" and "um" go, spacing is fixed, spoken lists are numbered, and back-to-back lines from one side are joined.
 
 - Works with Zoom, Google Meet, Teams, Slack, or any app that plays sound. No bot joins the call.
 - Audio is never saved. Each few seconds of speech is transcribed and then dropped.
+- A local, private alternative to cloud meeting note-takers such as Granola and Otter: audio never leaves your computer.
 - The call's voices are told apart: when you click Stop, Others becomes **Speaker 1**, **Speaker 2** and so on. Each line from the call leaves a voice fingerprint (numbers, not audio) in memory until Stop; it is never saved. The 28 MB voice model downloads once, the first time you take a note.
 - **Learn my voice** (Settings, on by default): your own voice fingerprint is built from your dictations and kept on your computer in `voice.json`, readable only by you. Notes use it to tell you from a person sitting in the room, who then gets a Speaker label instead of Me. It is numbers, never audio, and other people's voices are never stored. Turn it off and the file is deleted.
 - Notes stay on your computer. Rename, copy or delete them; Select deletes several at once.
@@ -158,6 +163,8 @@ Open the **Notes** tab (or **New Note** in the menu bar or tray) when a call sta
 - **Detect calls** (Settings > Notes, on by default): when Zoom, Microsoft Teams, Slack, Webex or FaceTime starts using your microphone, or a browser window shows Google Meet or Microsoft Teams, a small prompt appears at the bottom centre of the screen you are using: "<App> call detected", "Take notes on this call?", with **Start note** and a close button. It hides after 20 seconds unless the pointer rests on it, and shows once per call (a call that drops for about 15 seconds is the same call). It does not appear while a note is recording. Nothing is recorded until you click Start note. Turn the switch off to stop the check.
 
 ## Insights
+
+![Insights: workday streak, freezes and words dictated](https://raw.githubusercontent.com/mariadb-RupeshBiswas/local-stt/main/docs/screenshots/main-insights.png)
 
 The **Insights** tab shows how dictation is going, kindly and privately:
 
@@ -188,6 +195,8 @@ Open the app from the menu bar or tray icon.
 | Paste | Paste into the focused app, or only copy to the clipboard | Paste |
 | Smart formatting | Numbered lists from spoken markers, mixed freely ("first point ... point two ... number three"); removes "uh", "um" and "er"; fixes spacing. English output only | On |
 | Restore clipboard | Put your previous clipboard back after pasting | Off |
+| Replacements (Words) | "Heard -> write" pairs that fix names and terms Whisper keeps getting wrong; case-insensitive, whole words | Empty |
+| Vocabulary (Words) | Names and terms, one per line, given to Whisper as spelling hints | Empty |
 | Microphone | System default or a specific input | System default |
 | Recording style | Pill, Waveform or Minimal | Pill |
 | Live transcription | Shows your words above the pill while you speak (the pasted text is the final, more accurate pass) | On |
@@ -196,17 +205,21 @@ Open the app from the menu bar or tray icon.
 | Start at login | Launch quietly when you log in | Off |
 | Check for updates | Looks for a new version once a day; an update shows as a menu item and a banner, never a pop-up | On |
 | Troubleshooting log | Keeps app events (starts, errors, timings) on this computer, never your words, audio or keys | On |
+| Appearance | Light, dark, or follow the system | System |
+| Show overlay | Show the recording pill while you dictate (Live transcription needs it) | On |
+| Use the graphics chip (Windows) | Runs speech on the GPU; turn off if dictation crashes or types nonsense; applies after a restart | On |
 
 The recording pill shows on the screen you are typing on. Drag it anywhere: it snaps to corners and edges and keeps that spot, in proportion, on every screen.
 
 ## Models
 
-local-stt checks your computer (memory, processor, graphics, free disk) and only offers models that will run well on it. The best fit is marked **Recommended**; models that will not run well are greyed out with the reason.
+local-stt checks your computer (memory, processor, graphics, free disk) and only offers models that will run well on it. The best fit is marked **Recommended**: the largest model that fits when the app can use a GPU, and a smaller, faster one on a computer without one (Base on fewer than 8 CPU threads, Small on 8 or more). Models that will not run well are greyed out with the reason.
 
 | Model | Download | Good for | Needs |
 |---|---|---|---|
+| Whisper Base | 56 MB | Older or low-memory PCs; quicker, less accurate | 2 GB RAM |
 | Whisper Small (default) | 181 MB | Everyday dictation on any modern laptop | 4 GB RAM |
-| Whisper Medium | 514 MB | Better accuracy, accents, noisy rooms | 8 GB RAM, Apple Silicon or 8+ CPU threads |
+| Whisper Medium | 514 MB | Better accuracy, accents, noisy rooms | 8 GB RAM, plus a GPU the app can use (Apple Silicon, or Vulkan on Windows) or 8+ CPU threads |
 | Whisper Large v3 | 1.0 GB | Best accuracy | 16 GB RAM and Apple Silicon |
 
 Run `local-stt doctor` to see your hardware and which models fit, right in the terminal.
@@ -228,7 +241,7 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 
 - **Indian and South Asian languages:** Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Assamese, Nepali, Sindhi, Sanskrit and Sinhala.
 - **Also:** English, Chinese, Spanish, French, German, Arabic, Japanese, Korean, Portuguese, Russian, Indonesian, Swahili and more. The full list is under Settings > **Spoken language**, which detects the language by itself unless you pick one.
-- **Every model speaks every language.** Whisper Small, Medium and Large v3 all handle all 99; the larger models are more accurate, especially for languages with less training data.
+- **Every model speaks every language.** Whisper Base, Small, Medium and Large v3 all handle all 99; the larger models are more accurate, especially for languages with less training data.
 - **Translation goes into English only.** That is how Whisper is built.
 
 > [!NOTE]
@@ -241,7 +254,7 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 ## Privacy and security
 
 - Speech recognition runs locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Audio stays in memory and is discarded after each dictation.
-- The app talks to the network for three things only: downloading a model from Hugging Face over HTTPS (verified against a pinned checksum on download and again when it loads); a once-a-day version check against pypi.org that sends nothing but the request itself (you can turn it off); and, only when you click Install and Restart, uv fetching the new release from PyPI.
+- The app talks to the network for these things only: downloading a speech or summary model from Hugging Face, and the voice model for telling speakers apart in notes from the sherpa-onnx releases on github.com, all over HTTPS and verified against a pinned checksum on download and again when it loads; a once-a-day version check against pypi.org that sends nothing but the request itself (you can turn it off); and, only when you click Install and Restart, uv fetching the new release from PyPI.
 - Text is put on the clipboard marked as private, so clipboard managers, Windows clipboard history and cloud clipboard skip it. On a Mac with Handoff on, Universal Clipboard can still pass it to your own nearby devices.
 - The shortcut listener only checks whether your chosen combo is held. It never records or stores any other keys.
 - The troubleshooting log records events such as "recording stopped: 4.2 s" or "paste blocked", never what you said, audio, key presses, clipboard contents or microphone names. It stays on your computer; turning it off deletes it.
@@ -304,7 +317,7 @@ On macOS, releases are signed with local-stt's own certificate, so an update fro
 local-stt uninstall          # removes the app, the terminal command and the login item
 ```
 
-If your terminal says `local-stt` was not found, run `uvx local-stt uninstall` instead. Quit local-stt from the menu bar or tray first: uninstall will not run while it is open.
+If your terminal says `local-stt` was not found, run `uvx local-stt uninstall` instead. On Windows you can also use the Uninstall button for local-stt in Settings > Installed apps. Quit local-stt from the menu bar or tray first: uninstall will not run while it is open.
 
 Your settings, history and models live in `~/Library/Application Support/local-stt` (macOS) or `%LOCALAPPDATA%\local-stt` (Windows, `C:\Users\<you>\AppData\Local\local-stt`). Delete that folder to remove everything.
 
@@ -326,8 +339,5 @@ Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](https://
 
 Full third-party licence notices (Rust crates, bundled native code, downloadable models) are in [THIRD_PARTY_NOTICES.md](https://github.com/mariadb-RupeshBiswas/local-stt/blob/main/THIRD_PARTY_NOTICES.md).
 
-Wispr Flow, Superwhisper and other product names mentioned here are trademarks of their owners. local-stt is an independent open-source project and is not affiliated with, endorsed by or sponsored by them; the names are used only to say what local-stt can be used instead of.
+Wispr Flow, Superwhisper, Granola, Otter and other product names mentioned here are trademarks of their owners. local-stt is an independent open-source project and is not affiliated with, endorsed by or sponsored by them; the names are used only to say what local-stt can be used instead of.
 
----
-
-<sub>Keywords: free speech to text, offline dictation, local Whisper, private voice typing, voice to text for Mac, voice to text for Windows, push to talk dictation, Hindi to English speech translation, open source Wispr Flow alternative, open source Superwhisper alternative, no cloud transcription.</sub>

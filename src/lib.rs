@@ -28,6 +28,7 @@ pub mod output;
 pub mod overlay;
 pub mod paths;
 pub mod power;
+pub mod preview;
 pub mod proc;
 pub mod recorder;
 pub mod sound;

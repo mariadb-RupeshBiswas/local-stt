@@ -104,6 +104,11 @@ pub struct Shared {
     overlay_gen: AtomicU64,
     // Set while the final transcription waits; with abort_previews a running preview stops at its next step.
     final_pending: AtomicBool,
+    /// Milliseconds per 30 s window of the loaded model's last two full passes; 0 before any.
+    pass_ms: AtomicU64,
+    prev_pass_ms: AtomicU64,
+    /// Live text is held back because passes here are too slow; shown under the setting.
+    pub previews_paused: AtomicBool,
     pub update: Mutex<Option<crate::update::UpdateInfo>>,
     pub note: Mutex<Option<crate::notes::session::Running>>,
     /// True while the pill shows Notes, so the note's microphone level drives it.
@@ -233,6 +238,9 @@ pub fn run() -> Result<(), String> {
         snap_pending: AtomicBool::new(false),
         overlay_gen: AtomicU64::new(0),
         final_pending: AtomicBool::new(false),
+        pass_ms: AtomicU64::new(0),
+        prev_pass_ms: AtomicU64::new(0),
+        previews_paused: AtomicBool::new(false),
         update: Mutex::new(None),
         note: Mutex::new(None),
         notes_pill: AtomicBool::new(false),
@@ -764,7 +772,9 @@ pub fn show_overlay(app: &AppHandle, state: &str, label: &str, started_at_ms: Op
         json!({ "state": state, "label": label, "startedAtMs": started_at_ms, "model": model }),
     );
     let _ = win.show();
-    let live_wanted = cfg.live_transcription && matches!(state, "recording" | "transcribing");
+    let live_wanted = cfg.live_transcription
+        && matches!(state, "recording" | "transcribing")
+        && previews_fit(app);
     if live_wanted {
         if let Some(live) = app.get_webview_window(LIVE) {
             let _ = live.show();
@@ -1089,7 +1099,12 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                 }
                 let due = now.saturating_sub(last_partial_ms) >= LIVE_EVERY_MS
                     && now.saturating_sub(since) >= 600;
-                if cfg.live_transcription && cfg.show_overlay && !partial_in_flight && due {
+                if cfg.live_transcription
+                    && cfg.show_overlay
+                    && !partial_in_flight
+                    && due
+                    && previews_fit(&app)
+                {
                     last_partial_ms = now;
                     let pcm = r.snapshot_tail(LIVE_TAIL_SECS);
                     // Whisper invents words on silence, so quiet stretches never reach the popover.
@@ -1341,6 +1356,36 @@ fn apply(
 /// Translation always yields English; otherwise only an explicit English setting guarantees it.
 pub(crate) fn english_output(cfg: &Config) -> bool {
     cfg.translate || cfg.language == "en"
+}
+
+/// Whether live text runs now; logs and tells the main window when that changes.
+fn previews_fit(app: &AppHandle) -> bool {
+    let s = shared(app);
+    let ms = s.pass_ms.load(Ordering::SeqCst);
+    let prev = s.prev_pass_ms.load(Ordering::SeqCst);
+    let fit = crate::preview::worth_running(
+        (ms > 0).then_some(ms),
+        (prev > 0).then_some(prev),
+        s.hardware.gpu_accel,
+    );
+    let was_paused = s.previews_paused.swap(!fit, Ordering::SeqCst);
+    if was_paused == fit {
+        diag::log(&match (fit, ms) {
+            (true, _) => "live text on again".to_string(),
+            (false, 0) => "live text paused until a pass is timed (no GPU)".to_string(),
+            (false, ms) => format!("live text paused: {ms} ms per 30 s window"),
+        });
+        let _ = app.emit("live-paused", !fit);
+    }
+    fit
+}
+
+fn record_pass(app: &AppHandle, took: Duration, audio_ms: u64) {
+    let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    let per_window = crate::preview::per_window_ms(took_ms, audio_ms);
+    let s = shared(app);
+    let last = s.pass_ms.swap(per_window, Ordering::SeqCst);
+    s.prev_pass_ms.store(last, Ordering::SeqCst);
 }
 
 pub(crate) fn transcribe_opts(cfg: &Config) -> Opts {
@@ -1652,6 +1697,9 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                                 started.elapsed().as_millis()
                             ));
                             engine = Some(e);
+                            // A new model's speed is unknown until it runs once.
+                            shared(&app).pass_ms.store(0, Ordering::SeqCst);
+                            shared(&app).prev_pass_ms.store(0, Ordering::SeqCst);
                             *lock(&shared(&app).active_model) = Some(id);
                             let _ = app.emit("model-done", json!({ "id": id, "ok": true }));
                         }
@@ -1665,12 +1713,17 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                 Job::Partial { pcm, opts, session } => {
                     let skip = shared(&app).final_pending.load(Ordering::SeqCst);
                     let vocabulary = shared(&app).config().vocabulary;
+                    let started = Instant::now();
                     let text = match (skip, engine.as_ref()) {
                         (false, Some(e)) => {
                             transcribe_with_words(e, &pcm, &opts, &vocabulary, true).ok()
                         }
                         _ => None,
                     };
+                    // A stopped preview ran short, so only a finished one says how fast passes are.
+                    if text.is_some() {
+                        record_pass(&app, started.elapsed(), pcm.len() as u64 / 16);
+                    }
                     let ctrl = lock(&shared(&app).ctrl).clone();
                     let _ = ctrl.send(Msg::Partial { session, text });
                 }
@@ -1697,6 +1750,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     // Only sizes and timings; the words themselves never reach the log.
                     if let Ok(text) = &result {
                         let took = started.elapsed();
+                        record_pass(&app, took, pcm.len() as u64 / 16);
                         // A low figure against the thread count means a starved or throttled CPU.
                         let busy = cpu_before
                             .zip(crate::power::cpu_time())

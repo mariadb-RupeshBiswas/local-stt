@@ -47,7 +47,10 @@ becomes a paste.**
 5. The worker runs **Whisper** on the audio and returns the text. If you chose English output,
    Whisper translates into English at the same time.
 6. **Smart formatting** (plain rules, no AI) removes "uh" and "um", fixes spacing and turns spoken
-   lists ("point one ... point two") into a numbered list.
+   lists ("point one ... point two") into a numbered list. Then your **Words list** (Settings) applies:
+   "heard -> write" replacements, case-insensitive and whole-word (`format::apply_replacements`).
+   Its vocabulary was already given to Whisper as spelling hints (`transcribe_with_words` in
+   `src/app.rs`); a transcript that only repeats the vocabulary is dropped.
 7. The text goes on the **clipboard** (marked private, so clipboard managers skip it), and the app
    sends **Cmd + V** or **Ctrl + V** to paste it.
 8. The text is saved to **history** (if history is on) and the pill shows "Pasted", then hides.
@@ -62,16 +65,23 @@ becomes a paste.**
 | State machine | `src/state.rs` | Decides what a key press means right now (start, stop, cancel, hands-free) |
 | Hotkey hook | `src/hotkey/` | Listens to the keyboard; one file per operating system |
 | Recorder | `src/recorder.rs`, `src/audio.rs` | Opens the microphone and turns its sound into 16 kHz mono samples |
-| Engine | `src/engine.rs`, `shim.cpp`, `llm_shim.cpp` | Talks to whisper.cpp and llama.cpp; the small C++ shims stop C++ errors crashing Rust |
+| Engine | `src/engine.rs`, `shim.cpp`, `llm_shim.cpp`, `voice_shim.c` | Talks to whisper.cpp, llama.cpp and sherpa-onnx (voice fingerprints, Mac with Apple silicon and Windows x64); the small shims stop C++ errors crashing Rust |
 | Smart formatting | `src/format.rs` | Rules that tidy the text |
 | Paste | `src/output/`, `src/clipboard.rs` | The paste key press and the private clipboard write |
 | Pill placement | `src/overlay.rs`, `src/focus/` | Where the pill goes: the screen you are typing on, your saved spot |
 | Models | `src/models.rs`, `src/download.rs`, `src/hwprobe/` | Which Whisper models fit this computer; downloads checked by SHA-256; deleting unused ones |
 | Files | `src/config.rs`, `src/history.rs`, `src/paths.rs` | Settings and history on disk |
-| Install and updates | `src/install.rs`, `src/update.rs`, `src/autostart.rs` | Install to Applications or the Start menu, updates, start at login |
+| Install and updates | `src/install.rs`, `src/update.rs`, `src/autostart.rs` | Install to Applications or the Start menu, updates, start at login, uninstall (`local-stt uninstall`, or Settings > Installed apps on Windows) |
 | Troubleshooting | `src/diag.rs` | The event log and the diagnostic report |
 | One copy only | `src/instance.rs` | A second launch shows the running app instead of starting another |
-| Screens | `ui/` | Plain HTML, CSS and JavaScript for the pill, the live text and the main window |
+| Commands | `src/commands.rs` | Everything a screen may ask Rust to do, each input checked first |
+| Meeting notes | `src/notes/`, `src/summary/` | Note recording, voices, call names, echo cancellation, tidy and summaries |
+| Call detection | `src/meeting/` | Who holds the microphone, which apps count as calls, the toast |
+| Insights | `src/insights/`, `src/localtime/` | Daily totals, the workday streak, word counts; local date and hour |
+| Power | `src/power/` | Opts out of Windows power throttling; reports what slows transcription |
+| Data move | `src/datamove.rs` | Moves the Windows data folder from Roaming to Local once |
+| Child processes and demo | `src/proc.rs`, `src/demo.rs` | Helper programs without a console on Windows; the scripted demo |
+| Screens | `ui/` | Plain HTML, CSS and JavaScript for the pill, the live text, the call toast and the main window |
 
 ## Meeting notes
 
@@ -98,15 +108,15 @@ Notes reuse the same engine for a whole call instead of one dictation:
 6. **Names from the call.** Every second while the note records, `src/notes/callnames/` notes who
    Zoom shows talking (Speaker view's big tile, or the minimized meeting's mini window), and every
    5 s it reads the names on the video tiles and the participants panel (`macos.rs` through
-   Accessibility, `windows.rs` through UI Automation, panel only). On a Mac, Google Meet, Teams and
-   Slack huddles are read from the page's accessibility tree by the class each app puts on the
+   Accessibility, `windows.rs` through UI Automation). On both systems, Google Meet, Teams and
+   Slack huddles are read from the window's accessibility tree by the class each app puts on the
    talking tile (`WEB_CALLS` in `mod.rs`). At Stop each other-side voice takes
    the name shown during most of its lines; a one-to-one call names its one other voice, and names
    left over are offered in the note.
 7. **Tidied on Stop.** `src/notes/tidy.rs` removes fillers, numbers spoken lists, joins back-to-back
    lines from one speaker and cuts the other side's words out of your lines where the mic heard
    them from the speakers (runs of three or more words, or whole lines).
-7. **Summarized on request.** `src/summary/` picks the language models that fit this computer
+8. **Summarized on request.** `src/summary/` picks the language models that fit this computer
    (`mod.rs`), writes the summary in parts and joins them (`write.rs`), and runs downloads and
    summaries off the UI thread (`run.rs`). llama.cpp runs through `llm_shim.cpp` and `Llm` in
    `src/engine.rs`; a fixed grammar holds each reply to JSON, and the summary is saved into the note.
@@ -155,13 +165,17 @@ so no slow job can freeze the screen or miss a key press:
 | Controller | Runs the state machine and the steps above | One place decides, so the steps never overlap |
 | Worker | Runs Whisper, one job at a time | Whisper takes the processor for a moment |
 | Capture | Reads the microphone | The sound card delivers sound on its own schedule |
+| Note | Records the microphone and the call, cuts at pauses (only while a note runs) | A call lasts an hour; dictation must not wait on it |
+| Call names | Reads who the call app shows talking (only while a note runs) | Reading another app's window can be slow |
+| Call watch | Every 3 s, checks which apps hold the microphone (acts only with Detect calls on) | Polls on its own clock |
+| Summary | Downloads a summary model and writes the summary | Takes minutes and can be stopped |
 
 They talk by **sending messages** (Rust channels), never by sharing changing data: the hotkey sends
 "pressed", the controller sends "transcribe this", the worker sends back "here is the text".
 
 ## How the screens talk to Rust
 
-The three windows (main window, pill, live text) are web pages inside Tauri.
+The four windows (main window, pill, live text, call toast) are web pages inside Tauri.
 
 - A page asks Rust to do something with a **command**, for example `get_history` or `set_config`.
   Every command checks its input first, because the page is not trusted.
@@ -179,7 +193,7 @@ on a Mac, `%LOCALAPPDATA%\local-stt` on Windows (older versions used `%APPDATA%`
 |---|---|
 | `config.json` | Your settings |
 | `history.jsonl` | Your dictations, one per line (only while history is on) |
-| `models/` | The downloaded Whisper models |
+| `models/` | The downloaded models: Whisper, the voice model for telling speakers apart, and any summary model you chose |
 | `logs/` | The troubleshooting log: events and timings, never your words |
 | `diagnostics/` | Reports you export |
 | `notes/` | One file per meeting note |
@@ -187,13 +201,16 @@ on a Mac, `%LOCALAPPDATA%\local-stt` on Windows (older versions used `%APPDATA%`
 
 ## What uses the internet
 
-Only three things, all listed in [SECURITY.md](../SECURITY.md): downloading a model you chose, a
-daily check for a new version (can be turned off), and installing an update you clicked.
+Only these, all listed in [SECURITY.md](../SECURITY.md): downloading a model (a Whisper or summary
+model you chose, from Hugging Face, or the voice model for telling speakers apart, from
+sherpa-onnx's GitHub releases the first time you start a note), a daily check for a new version on
+pypi.org (can be turned off), and installing an update you clicked.
 
 ## How it starts
 
-1. Typed in a terminal (`uvx local-stt`), it first copies itself to Applications (Mac) or the Start
-   menu folder (Windows) and opens that copy. That way the computer asks for permissions in
+1. Typed in a terminal (`uvx local-stt`), a release build first copies itself to Applications (Mac)
+   or to `%LOCALAPPDATA%\Programs\local-stt` with a Start menu shortcut and a Settings > Installed
+   apps entry (Windows), and opens that copy. That way the computer asks for permissions in
    local-stt's name, not the terminal's.
 2. It makes sure only one copy runs.
 3. It loads your settings, starts the keyboard hook and loads the Whisper model in the background.
@@ -201,9 +218,10 @@ daily check for a new version (can be turned off), and installing an update you 
 
 ## First-run setup
 
-A new install opens a five-step setup in the main window (`ui/main.js`, the `ob` functions):
-welcome and an optional name, a system check that ticks off real work (computer, model fit,
-microphones, permissions, model download), Recommended or Customize, permissions with a 2-second
+A new install opens a six-step setup in the main window (`ui/main.js`, the `ob` functions):
+welcome and an optional name, a system check that ticks off real work (computer, graphics chip,
+model fit, microphones, permissions, model download), Recommended or Customize, two questions on a
+page of their own (start at login, and name who is talking in calls), permissions with a 2-second
 microphone test (`check_microphone` in `src/commands.rs`), and a first dictation to try. The
 setting `setup_done` decides whether it shows; settings saved before setup existed load as done,
 so people updating never see it unasked.
