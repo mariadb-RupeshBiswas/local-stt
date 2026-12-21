@@ -39,6 +39,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when they cannot load, result counts are announced, Windows High Contrast is supported, and the
   call toast has a solid background and readable button on Windows.
 
+## [0.14.7] - 2026-12-21
 
 ### Changed
 

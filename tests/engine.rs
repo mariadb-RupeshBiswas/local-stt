@@ -2,6 +2,7 @@ use local_stt::engine::{Engine, Opts};
 use std::path::PathBuf;
 
 // The abort flag is process-wide, so the tests that raise it must not overlap.
+#[cfg(target_os = "macos")]
 static ABORT_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn model() -> Option<PathBuf> {

@@ -64,7 +64,7 @@ Every dictation is kept in a local history you can search and copy from. Click S
 | Internet | Once, to download the speech model | Once, to download the speech model |
 | Installer | [uv](https://docs.astral.sh/uv/getting-started/installation/) | [uv](https://docs.astral.sh/uv/getting-started/installation/) |
 
-**Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
+**Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes (Mac) downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
 
 **Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it.
 
