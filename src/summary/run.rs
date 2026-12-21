@@ -43,6 +43,15 @@ fn end_error(result: Result<(), String>) -> Option<String> {
     })
 }
 
+// Hashing and loading a model take seconds, so a pending stop is honoured between the steps.
+fn stop_if(aborted: bool) -> Result<(), String> {
+    if aborted {
+        Err(LLM_STOPPED.into())
+    } else {
+        Ok(())
+    }
+}
+
 pub fn start_download(app: AppHandle, id: SummaryModelId) -> Result<(), String> {
     let s = shared_of(&app);
     {
@@ -158,9 +167,12 @@ fn summarize(
     user_name: Option<&str>,
 ) -> Result<(), String> {
     let path = super::path(&paths::models_dir(), model);
+    stop_if(crate::engine::llm_abort_requested())?;
     verify_once(model, &path)?;
+    stop_if(crate::engine::llm_abort_requested())?;
     let llm = crate::engine::Llm::load(&path)
         .ok_or_else(|| format!("{} could not be loaded.", super::info(model).label))?;
+    stop_if(crate::engine::llm_abort_requested())?;
     // The model runs on the GPU; more CPU threads only spin and heat the computer.
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4) as u32);
     let mut generate = |prompt: &str, root: &str, max: u32| {
@@ -213,6 +225,23 @@ mod tests {
             end_error(Err("the reply is too long".into())).as_deref(),
             Some("the reply is too long")
         );
+    }
+
+    #[test]
+    fn a_pending_stop_ends_a_step_as_the_quiet_stopped_result() {
+        assert_eq!(stop_if(false), Ok(()));
+        assert_eq!(
+            end_error(stop_if(true)).as_deref(),
+            Some("Summary stopped.")
+        );
+    }
+
+    #[test]
+    fn the_engine_reports_a_pending_stop() {
+        crate::engine::abort_llm(true);
+        let raised = crate::engine::llm_abort_requested();
+        crate::engine::abort_llm(false);
+        assert!(raised && !crate::engine::llm_abort_requested());
     }
 
     #[test]
