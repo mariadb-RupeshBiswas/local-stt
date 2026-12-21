@@ -2813,9 +2813,13 @@
       return Array.isArray(rows) ? rows.map(function (r) { return { from: String(r && r.from || ""), to: String(r && r.to || ""), armed: true }; }) : [];
     }
 
-    // an empty Write side is a delete rule: kept once saved or left through, so a half-typed new row never drops words
+    // an empty Write side is a delete rule: kept once saved or chosen (typed and cleared, or Enter), so a half-typed row never drops words
     function pairsToSave(rows) {
       return rows.filter(function (r) { return r.from.trim() !== "" && (r.armed || r.to !== ""); }).map(function (r) { return { from: r.from.trim(), to: r.to }; });
+    }
+
+    function writeHint(row) {
+      return row.armed ? "Removes these words" : "Leave empty, press Enter to remove";
     }
 
     function replacementsControl() {
@@ -2847,14 +2851,27 @@
           row[key] = value;
           if (unsaved()) save();
         });
+        // typing then clearing Write is a choice; tabbing or clicking past it is not
         if (key === "to") {
-          input.addEventListener("blur", function () {
-            if (row.armed || draft.indexOf(row) === -1) return;
+          input.addEventListener("input", function () {
             row.armed = true;
-            if (unsaved()) save();
+            input.placeholder = writeHint(row);
+          });
+          // typed-and-cleared fires no change event, so save a chosen delete rule on the way out
+          input.addEventListener("blur", function () {
+            if (row.armed && draft.indexOf(row) !== -1 && unsaved()) save();
           });
         }
-        input.addEventListener("keydown", function (event) { if (event.key === "Enter") input.blur(); });
+        input.addEventListener("keydown", function (event) {
+          if (event.key !== "Enter") return;
+          row[key] = key === "from" ? input.value.trim() : input.value;
+          input.value = row[key];
+          row.armed = true;
+          var write = wrap.querySelector('[data-focus="to-' + i + '"]');
+          if (write) write.placeholder = writeHint(row);
+          if (unsaved()) save();
+          input.blur();
+        });
         return input;
       }
 
@@ -2867,7 +2884,7 @@
               build(draft.length ? "rm-" + Math.min(i, draft.length - 1) : "add");
               if (unsaved()) save();
             } }, icon("trash"));
-          list.appendChild(h("li", { class: "pair" }, field(i, "from", "Heard", "Heard"), h("span", { class: "pair-arrow", "aria-hidden": "true" }, icon("chevron")), field(i, "to", "Empty removes the words", "Write instead"), remove));
+          list.appendChild(h("li", { class: "pair" }, field(i, "from", "Heard", "Heard"), h("span", { class: "pair-arrow", "aria-hidden": "true" }, icon("chevron")), field(i, "to", writeHint(row), "Write instead"), remove));
         });
         add.disabled = draft.length >= WORDS_MAX;
         full.hidden = draft.length < WORDS_MAX;
