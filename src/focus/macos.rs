@@ -146,4 +146,14 @@ mod tests {
         assert_eq!(first_focusable(&windows), Some((-680.0, 301.0)));
         assert_eq!(first_focusable(&[]), None);
     }
+
+    #[test]
+    fn app_name_reads_repeatedly_from_a_plain_thread() {
+        // The controller thread has no run loop or outer pool, like this one.
+        let names = std::thread::spawn(|| (0..300).map(|_| app_name()).collect::<Vec<_>>())
+            .join()
+            .expect("app_name must not panic off the main thread");
+        assert_eq!(names.len(), 300);
+        assert!(names.iter().flatten().all(|n| !n.trim().is_empty()));
+    }
 }
