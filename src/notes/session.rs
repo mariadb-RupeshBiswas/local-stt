@@ -207,6 +207,10 @@ pub(crate) trait Feed: Send {
     fn output_moved(&self) -> bool {
         false
     }
+    /// True for the stand-in of a side that never opened.
+    fn is_placeholder(&self) -> bool {
+        false
+    }
 }
 
 impl Feed for Recorder {
@@ -258,12 +262,13 @@ impl Outage {
         }
     }
 
-    fn failed(&mut self, now: Instant) -> Report {
+    // With `may_tell` false the notice is held, not spent, so a later failure can still tell.
+    fn failed(&mut self, now: Instant, may_tell: bool) -> Report {
         let Some(since) = self.since else {
             self.since = Some(now);
             return Report::Log;
         };
-        if !self.told && now.saturating_duration_since(since) >= self.notice_after {
+        if may_tell && !self.told && now.saturating_duration_since(since) >= self.notice_after {
             self.told = true;
             return Report::Tell;
         }
@@ -329,6 +334,7 @@ pub(crate) struct Channel {
     // Last time the live stream delivered audible sound.
     heard: Option<Instant>,
     outage: Outage,
+    failed_opens: u32,
 }
 
 impl Channel {
@@ -346,6 +352,7 @@ impl Channel {
             next: None,
             heard: None,
             outage: Outage::new(),
+            failed_opens: 0,
         }
     }
 
@@ -368,6 +375,27 @@ impl Feed for Unopened {
     fn invalid(&self) -> bool {
         true
     }
+    fn is_placeholder(&self) -> bool {
+        true
+    }
+}
+
+// A side that never opened is tried this often at first, then every PLACEHOLDER_SLOW_EVERY.
+const PLACEHOLDER_FAST_TRIES: u32 = 3;
+const PLACEHOLDER_SLOW_EVERY: Duration = Duration::from_secs(10);
+
+// A refused System Audio permission stays refused, so the retry must not rebuild a tap every second.
+fn reopen_wait(placeholder: bool, failures: u32) -> Duration {
+    if placeholder && failures >= PLACEHOLDER_FAST_TRIES {
+        PLACEHOLDER_SLOW_EVERY
+    } else {
+        REOPEN_EVERY
+    }
+}
+
+// The stream has delivered nothing audible for `after` (or ever).
+fn deaf_for(heard: Option<Instant>, after: Duration) -> bool {
+    heard.is_none_or(|t| t.elapsed() >= after)
 }
 
 // Only the call side is retried: its failure can clear (the output changes), a microphone refusal does not.
@@ -537,7 +565,8 @@ pub(crate) fn run(
             for chunk in feed(ch, &audio, elapsed) {
                 emit(ch.speaker, ch.offset_ms + chunk.start_ms, chunk.pcm);
             }
-            let due = ch.last_reopen.is_none_or(|t| t.elapsed() >= REOPEN_EVERY);
+            let wait = reopen_wait(ch.feed.is_placeholder(), ch.failed_opens);
+            let due = ch.last_reopen.is_none_or(|t| t.elapsed() >= wait);
             poll_output(ch);
             let dead = ch.feed.invalid();
             if !(dead || ch.moved) {
@@ -556,15 +585,18 @@ pub(crate) fn run(
                     // The old stream still records; the new one takes over once it is heard.
                     Ok(fresh) => ch.next = Some(fresh),
                     // Only the speaker is logged: the reason can name the microphone.
-                    Err(reason) if dead => match ch.outage.failed(Instant::now()) {
-                        Report::Log => {
-                            diag::log(&format!("note: {} capture lost, retrying", ch.speaker));
+                    Err(reason) => {
+                        ch.failed_opens = ch.failed_opens.saturating_add(1);
+                        // A deaf old stream loses the call as surely as a dead one; a busy one loses nothing.
+                        let may_tell = dead || deaf_for(ch.heard, ch.outage.notice_after);
+                        match ch.outage.failed(Instant::now(), may_tell) {
+                            Report::Log => {
+                                diag::log(&format!("note: {} capture lost, retrying", ch.speaker));
+                            }
+                            Report::Tell => notify(lost_notice(ch.speaker, &reason)),
+                            _ => {}
                         }
-                        Report::Tell => notify(lost_notice(ch.speaker, &reason)),
-                        _ => {}
-                    },
-                    // Nothing is lost while the old stream records; the next second tries again.
-                    Err(_) => {}
+                    }
                 }
             }
         }
@@ -608,6 +640,10 @@ fn cancel_echo(
     let (Some(call), Some(mic)) = (call, mic) else {
         return;
     };
+    // The call side never opened: there is no reference to cancel against, so the microphone stays raw.
+    if channels[call].feed.is_placeholder() {
+        return;
+    }
     if !*aligned {
         let mic_at = channels[mic].offset_ms + channels[mic].fed / 16;
         let call_at = channels[call].offset_ms + channels[call].fed / 16;
@@ -1087,11 +1123,91 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_open_of_the_new_stream_says_nothing_while_the_old_one_records() {
-        let mut ch = Channel::new(Box::new(Stale), OTHERS, 0);
+    fn a_failed_open_of_the_new_stream_says_nothing_while_the_old_one_is_heard() {
+        let drains = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut ch = Channel::new(Box::new(Loud(drains)), OTHERS, 0);
         ch.outage.notice_after = Duration::from_millis(100);
         let (_, notices) = run_for(2_300, ch, || Err("Output has a microphone".into()));
         assert!(notices.is_empty(), "{notices:?}");
+    }
+
+    #[test]
+    fn a_failed_open_of_the_new_stream_tells_once_when_the_old_one_is_deaf() {
+        let mut ch = Channel::new(Box::new(Stale), OTHERS, 0);
+        ch.outage.notice_after = Duration::from_millis(500);
+        let (_, notices) = run_for(2_800, ch, || Err("Output has a microphone".into()));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].starts_with("Lost the call audio."),
+            "{notices:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_notice_is_not_spent_while_the_old_stream_is_busy() {
+        let t0 = Instant::now();
+        let mut outage = Outage::new();
+        assert_eq!(outage.failed(t0, false), Report::Log);
+        let late = t0 + Duration::from_secs(30);
+        assert_eq!(outage.failed(late, false), Report::Nothing);
+        assert_eq!(outage.failed(late, true), Report::Tell);
+    }
+
+    #[test]
+    fn deaf_means_nothing_audible_for_the_wait_or_ever() {
+        let wait = Duration::from_secs(10);
+        assert!(deaf_for(None, wait));
+        assert!(!deaf_for(Some(Instant::now()), wait));
+        let long_ago = Instant::now() - Duration::from_secs(11);
+        assert!(deaf_for(Some(long_ago), wait));
+    }
+
+    #[test]
+    fn a_call_side_that_never_opened_backs_off_after_three_tries() {
+        assert_eq!(reopen_wait(true, 0), REOPEN_EVERY);
+        assert_eq!(reopen_wait(true, 2), REOPEN_EVERY);
+        assert_eq!(reopen_wait(true, 3), PLACEHOLDER_SLOW_EVERY);
+        assert_eq!(reopen_wait(true, 500), PLACEHOLDER_SLOW_EVERY);
+        assert_eq!(
+            reopen_wait(false, 500),
+            REOPEN_EVERY,
+            "a stream that once worked keeps the quick retry"
+        );
+        assert!(Channel::unopened(OTHERS, 0).feed.is_placeholder());
+        assert!(!Silent.is_placeholder());
+    }
+
+    #[test]
+    fn a_permission_that_stays_denied_is_not_retried_every_second() {
+        let mut tries = 0;
+        let ch = Channel::unopened(OTHERS, 0);
+        let (_, notices) = run_for(7_000, ch, || {
+            tries += 1;
+            Err("denied".into())
+        });
+        assert_eq!(tries, 3, "three quick tries, then the long wait");
+        assert!(notices.is_empty(), "{notices:?}");
+    }
+
+    #[test]
+    fn the_microphone_stays_raw_while_the_call_side_never_opened() {
+        let mut e = crate::notes::echo::Echo::new();
+        let channels = vec![
+            Channel::unopened(OTHERS, 0),
+            Channel::new(Box::new(Silent), ME, 0),
+        ];
+        let mic = tone(250);
+        let mut drained = vec![Vec::new(), mic.clone()];
+        let mut aligned = false;
+        cancel_echo(&mut e, &channels, &mut drained, &mut aligned);
+        assert_eq!(drained[1], mic);
+        assert!(!aligned, "alignment waits for a real call stream");
+        let channels = vec![
+            Channel::new(Box::new(Silent), OTHERS, 0),
+            Channel::new(Box::new(Silent), ME, 0),
+        ];
+        cancel_echo(&mut e, &channels, &mut drained, &mut aligned);
+        assert!(aligned, "a real call stream runs the canceller");
     }
 
     #[test]
@@ -1165,22 +1281,40 @@ mod tests {
     fn an_outage_logs_first_tells_after_the_wait_and_resets_on_recovery() {
         let t0 = Instant::now();
         let mut outage = Outage::new();
-        assert_eq!(outage.failed(t0), Report::Log);
-        assert_eq!(outage.failed(t0 + Duration::from_secs(1)), Report::Nothing);
-        assert_eq!(outage.failed(t0 + Duration::from_secs(9)), Report::Nothing);
-        assert_eq!(outage.failed(t0 + Duration::from_secs(10)), Report::Tell);
-        assert_eq!(outage.failed(t0 + Duration::from_secs(60)), Report::Nothing);
+        assert_eq!(outage.failed(t0, true), Report::Log);
+        assert_eq!(
+            outage.failed(t0 + Duration::from_secs(1), true),
+            Report::Nothing
+        );
+        assert_eq!(
+            outage.failed(t0 + Duration::from_secs(9), true),
+            Report::Nothing
+        );
+        assert_eq!(
+            outage.failed(t0 + Duration::from_secs(10), true),
+            Report::Tell
+        );
+        assert_eq!(
+            outage.failed(t0 + Duration::from_secs(60), true),
+            Report::Nothing
+        );
         assert_eq!(outage.recovered(), Report::Back);
         assert_eq!(outage.recovered(), Report::Nothing);
-        assert_eq!(outage.failed(t0 + Duration::from_secs(70)), Report::Log);
+        assert_eq!(
+            outage.failed(t0 + Duration::from_secs(70), true),
+            Report::Log
+        );
     }
 
     #[test]
     fn a_loss_that_heals_before_the_wait_says_nothing_more() {
         let t0 = Instant::now();
         let mut outage = Outage::new();
-        assert_eq!(outage.failed(t0), Report::Log);
-        assert_eq!(outage.failed(t0 + Duration::from_secs(3)), Report::Nothing);
+        assert_eq!(outage.failed(t0, true), Report::Log);
+        assert_eq!(
+            outage.failed(t0 + Duration::from_secs(3), true),
+            Report::Nothing
+        );
         assert_eq!(outage.recovered(), Report::Nothing);
     }
 
