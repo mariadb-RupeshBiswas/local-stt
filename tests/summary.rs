@@ -51,6 +51,7 @@ fn a_short_call_gets_an_overview_and_its_action_item() {
     let note = Note {
         id: "t".into(),
         title: String::new(),
+        folder: String::new(),
         started_ms: 0,
         ended_ms: Some(1),
         source: None,

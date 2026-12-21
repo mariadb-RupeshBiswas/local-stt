@@ -335,6 +335,7 @@ mod tests {
         Note {
             id: "abc".into(),
             title: String::new(),
+            folder: String::new(),
             started_ms: 0,
             ended_ms: Some(1),
             source: None,

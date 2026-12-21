@@ -413,7 +413,7 @@
         smart_format: true, live_transcription: true, check_updates: true, skip_update: null, diagnostic_log: true, notes_consent_seen: params.get("consent") === "seen",
         translate: true, language: "auto", paste: true, restore_clipboard: false,
         microphone: null, theme: "pill", show_overlay: true, overlay_pos: null, sounds: true,
-        save_history: params.get("hist") !== "off", word_insights: true, learn_my_voice: true, autostart: false, model: "small",
+        save_history: params.get("hist") !== "off", word_insights: true, app_insights: params.get("apps") !== "off", learn_my_voice: true, autostart: false, model: "small",
         setup_done: !onboarding, user_name: params.get("name") || null,
         // ?words=1 seeds two pairs and two words; ?words=del seeds a pair and a delete rule; ?words=200 fills the list to its limit
         word_replacements: params.get("words") === "del" ? [{ from: "gonna", to: "going to" }, { from: "you know", to: "" }]
@@ -480,7 +480,7 @@
           { start_ms: 10000, end_ms: 14000, speaker: "me", text: "Great. Can we split that by region before Friday?" },
           { start_ms: 15500, end_ms: 19000, speaker: params.get("notes") === "split" ? "s2" : "others", text: "Yes, I'll send the breakdown tomorrow." }
         ] },
-        { id: "0f1e2d3c4b5a6978", title: "Design review", started_ms: now - day - 3 * hour, ended_ms: now - day - 3 * hour + 25 * minute, source: null, status: "done", segments: [
+        { id: "0f1e2d3c4b5a6978", title: "Design review", folder: params.get("folders") === "1" ? "Design" : "", started_ms: now - day - 3 * hour, ended_ms: now - day - 3 * hour + 25 * minute, source: null, status: "done", segments: [
           { start_ms: 1000, end_ms: 5000, speaker: "me", text: "The new pill reads well in dark mode." }
         ] }
       ],
@@ -488,8 +488,23 @@
     };
   }
 
+  // 26 weeks to Thu 15 Oct 2026; Insights began 3 Aug, weekdays busy, weekends quiet
+  function calendarDays() {
+    var out = [];
+    var day = new Date(2026, 3, 20);
+    var began = new Date(2026, 7, 3);
+    var end = new Date(2026, 9, 15);
+    for (var i = 0; day <= end; i++) {
+      var iso = day.getFullYear() + "-" + String(day.getMonth() + 1).padStart(2, "0") + "-" + String(day.getDate()).padStart(2, "0");
+      var weekend = day.getDay() === 0 || day.getDay() === 6;
+      out.push({ date: iso, words: day < began ? null : weekend ? 0 : 150 + (i * 137) % 770 });
+      day.setDate(day.getDate() + 1);
+    }
+    return out;
+  }
+
   function insightsView(mode) {
-    if (mode === "empty") return { empty: true, today: "2026-10-12", streak: null, week: [], totals: null, speed: null, hours: null, words: null, milestones: [] };
+    if (mode === "empty") return { empty: true, today: "2026-10-12", streak: null, week: [], totals: null, speed: null, hours: null, words: null, milestones: [], apps: [], month: { month: "2026-10", words: null, dictations: null, activeDays: null, wpm: null, minutesSaved: null, bestDay: null, bestDayWords: null, wordsLastMonth: null }, calendar: [] };
     var states = [["Mon", "active"], ["Tue", "frozen"], ["Wed", "missed"], ["Thu", "today"], ["Fri", "upcoming"], ["Sat", "rest"], ["Sun", "bonus"]];
     return {
       empty: false,
@@ -507,6 +522,11 @@
         verbs: [{ word: "ship", count: 9 }, { word: "review", count: 7 }, { word: "send", count: 6 }],
         mix: { noun: 0.42, verb: 0.31, adjective: 0.15, adverb: 0.12 }
       },
+      month: mode === "firstmonth"
+        ? { month: "2026-10", words: 830, dictations: 40, activeDays: 4, wpm: 128, minutesSaved: 14, bestDay: "2026-10-14", bestDayWords: 310, wordsLastMonth: null }
+        : { month: "2026-10", words: 6240, dictations: 212, activeDays: 11, wpm: 128, minutesSaved: 107, bestDay: "2026-10-08", bestDayWords: 920, wordsLastMonth: 5200 },
+      calendar: calendarDays(),
+      apps: params.get("apps") === "off" ? null : [{ name: "Slack", words: 6200 }, { name: "Google Chrome", words: 4100 }, { name: "Mail", words: 2300 }, { name: "Visual Studio Code", words: 1400 }, { name: "Notes", words: 400 }],
       milestones: [{ words: 1000, reachedOn: "2026-10-02" }, { words: 10000, reachedOn: "2026-10-09" }, { words: 50000, reachedOn: null }, { words: 100000, reachedOn: null }, { words: 250000, reachedOn: null }, { words: 1000000, reachedOn: null }]
     };
   }
@@ -657,7 +677,7 @@
         if (query.length > 200) throw "Search can be up to 200 characters.";
         var rows = [];
         data.noteFiles.forEach(function (n) {
-          var row = { id: n.id, title: n.title, startedMs: n.started_ms, endedMs: n.ended_ms, source: n.source, status: n.status, firstLine: n.segments.length ? n.segments[0].text : "" };
+          var row = { id: n.id, title: n.title, folder: n.folder || "", startedMs: n.started_ms, endedMs: n.ended_ms, source: n.source, status: n.status, firstLine: n.segments.length ? n.segments[0].text : "" };
           if (query !== "") {
             var all = n.segments.map(function (seg) { return seg.text; }).join(" ");
             var at = all.toLowerCase().indexOf(query);
@@ -703,6 +723,12 @@
         found.speakers = found.speakers || {};
         if (a.name) found.speakers[a.speaker] = a.name;
         else delete found.speakers[a.speaker];
+        return JSON.parse(JSON.stringify(found));
+      },
+      set_note_folder: function (a) {
+        window.__calls.push("set_note_folder:" + a.folder);
+        var found = data.noteFiles.filter(function (n) { return n.id === a.id; })[0];
+        found.folder = a.folder;
         return JSON.parse(JSON.stringify(found));
       },
       rename_note: function (a) {

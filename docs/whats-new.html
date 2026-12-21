@@ -86,10 +86,50 @@
   <h1>What's new</h1>
   <p class="lead">Every release in plain words: what changed and how it helps you. Newest first. <a href="whats-new.xml">Subscribe with the Atom feed</a>.</p>
   <ul class="jump" aria-label="Releases on this page">
+    <li><a href="#v0-16-0">0.16.0</a></li>
     <li><a href="#v0-15-0">0.15.0</a></li>
     <li><a href="#v0-14-7">0.14.7</a></li>
     <li><a href="#earlier">Earlier releases</a></li>
   </ul>
+  <article class="release" id="v0-16-0" aria-labelledby="h-0-16-0">
+    <div class="meta">
+      <span class="ver">0.16.0</span>
+      <time id="date-0-16-0" datetime="2026-12-21">21 Dec 2026</time>
+    </div>
+    <h2 id="h-0-16-0">Note folders, your month at a glance, and a faster model for older PCs</h2>
+    <p class="lead">Keep notes in order, see how your month is going, and get quick dictation on a computer that found the larger models slow.</p>
+
+    <h3>New</h3>
+    <ul>
+      <li><strong>Note folders.</strong> Type a folder name in a note's Folder box (folders you already use are offered as you type). Chips above the Notes list show one folder at a time, or All.</li>
+      <li><strong>Your month in Insights.</strong> Words, active days, best day, speed and time saved this month, with the change against last month. Below it, a calendar of the last 26 weeks shades each day by how much you dictated.</li>
+      <li><strong>Where you dictate.</strong> Insights lists the five apps you dictate into most, by words. Only the app's name and a word count are kept, on your computer. Turn off App insights in Insights to stop it and delete the counts.</li>
+      <li><strong>Whisper Base (56 MB).</strong> A smaller model for older or low-memory PCs: it needs 2 GB of memory and runs faster on a slow processor, at some cost in accuracy. Pick it in the Model tab or with <code>local-stt fetch-model base</code>.</li>
+    </ul>
+    <figure>
+      <img src="site/whats-new/notes-folders.png" width="1440" height="1040" loading="lazy" alt="Notes with folder chips above the list: pick a folder to see only its notes">
+      <figcaption>Pick a folder to see only its notes.</figcaption>
+    </figure>
+    <figure>
+      <img src="site/whats-new/insights-month.png" width="1440" height="1040" loading="lazy" alt="Insights: this month's words, active days and best day, with the change against last month, above a calendar of words per day">
+      <figcaption>This month against last, and every day for 26 weeks.</figcaption>
+    </figure>
+    <figure>
+      <img src="site/whats-new/where-you-dictate.png" width="1440" height="1040" loading="lazy" alt="Insights, Where you dictate: the five apps you dictate into most, by words">
+      <figcaption>The apps you dictate into most. Only names are kept.</figcaption>
+    </figure>
+    <figure>
+      <img src="site/whats-new/whisper-base.png" width="1440" height="1040" loading="lazy" alt="The Model tab with Whisper Base, a 56 MB model for older or low-memory PCs">
+      <figcaption>Whisper Base: quick dictation on older PCs.</figcaption>
+    </figure>
+
+    <h3>Improved</h3>
+    <ul>
+      <li><strong>Live text steps aside on slow computers.</strong> When speech runs slower than the live preview, mostly on older PCs with no usable graphics chip, live text pauses so your pasted text no longer waits for it. Settings says so, and live text comes back once dictation runs faster. A computer with a usable graphics chip keeps live text from the start.</li>
+      <li><strong>A model picked for speed.</strong> On a computer with no usable graphics chip, setup now recommends Base with fewer than 8 processor threads and Small with 8 or more. Larger models stay available.</li>
+    </ul>
+  </article>
+
   <article class="release" id="v0-15-0" aria-labelledby="h-0-15-0">
     <div class="meta">
       <span class="ver">0.15.0</span>

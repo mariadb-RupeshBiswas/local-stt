@@ -34,6 +34,7 @@
     "allow-request-screen-access",
     "allow-stop-note",
     "allow-rename-note",
+    "allow-set-note-folder",
     "allow-rename-speaker",
     "allow-delete-notes",
     "allow-open-accessibility-settings",

@@ -125,6 +125,10 @@ pub async fn set_config(
         crate::insights::clear_words();
         let _ = tauri::Emitter::emit(&app, "insights-changed", ());
     }
+    if before.app_insights && !next.app_insights {
+        crate::insights::clear_apps();
+        let _ = tauri::Emitter::emit(&app, "insights-changed", ());
+    }
     if before.learn_my_voice && !next.learn_my_voice {
         // "Off" deletes the voice fingerprint, like history.
         crate::notes::myvoice::clear();
@@ -364,9 +368,10 @@ pub fn delete_history(app: AppHandle, ids: Vec<u64>) -> Result<usize, String> {
 
 #[tauri::command]
 pub async fn get_insights(state: State<'_, Arc<Shared>>) -> Result<crate::insights::View, String> {
-    let word_insights = state.config().word_insights;
+    let cfg = state.config();
+    let (word_insights, app_insights) = (cfg.word_insights, cfg.app_insights);
     tauri::async_runtime::spawn_blocking(move || {
-        crate::insights::view(&crate::localtime::now(), word_insights)
+        crate::insights::view(&crate::localtime::now(), word_insights, app_insights)
     })
     .await
     .map_err(|e| e.to_string())
@@ -658,6 +663,22 @@ pub fn rename_note(
         return Err("Unknown note.".into());
     }
     let note = crate::notes::rename(&id, &title).map_err(|e| format!("Could not rename: {e}"))?;
+    let _ = tauri::Emitter::emit_to(&app, app::MAIN, "notes-changed", ());
+    Ok(note)
+}
+
+/// Files a note in a folder; an empty name takes it out.
+#[tauri::command]
+pub fn set_note_folder(
+    app: AppHandle,
+    id: String,
+    folder: String,
+) -> Result<crate::notes::Note, String> {
+    if !crate::notes::valid_id(&id) || folder.chars().count() > 1_000 {
+        return Err("Unknown note.".into());
+    }
+    let note = crate::notes::set_folder(&id, &folder)
+        .map_err(|e| format!("Could not move the note: {e}"))?;
     let _ = tauri::Emitter::emit_to(&app, app::MAIN, "notes-changed", ());
     Ok(note)
 }

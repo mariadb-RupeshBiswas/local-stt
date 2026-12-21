@@ -150,6 +150,7 @@ Open the **Notes** tab (or **New Note** in the menu bar or tray) when a call sta
 - The call's voices are told apart: when you click Stop, Others becomes **Speaker 1**, **Speaker 2** and so on. Each line from the call leaves a voice fingerprint (numbers, not audio) in memory until Stop; it is never saved. The 28 MB voice model downloads once, the first time you take a note.
 - **Learn my voice** (Settings, on by default): your own voice fingerprint is built from your dictations and kept on your computer in `voice.json`, readable only by you. Notes use it to tell you from a person sitting in the room, who then gets a Speaker label instead of Me. It is numbers, never audio, and other people's voices are never stored. Turn it off and the file is deleted.
 - Notes stay on your computer. Rename, copy or delete them; Select deletes several at once.
+- **Folders**: type a folder name in a note's Folder box (folders you already use are offered), then pick a folder chip above the list to see only its notes.
 - Names from Zoom: while a note records, local-stt reads the names on Zoom's video tiles, and who Zoom shows talking (a tile marked active speaker, Speaker view, or the mini window when the meeting is minimized). Turn on **Read Zoom's speaking border** (Settings > Notes, off by default, needs Screen Recording on a Mac) and gallery view names the talker too, from the green border Zoom draws around them. At Stop each voice gets the name Zoom showed while it talked, when one name clearly wins, or the name people used when they spoke to it ("What do you think, Gaurav?"); a one-to-one call names the other person on its own, and any voice left unnamed gets the names as one-click choices. Keep the meeting in a window or minimized: a full-screen meeting behind another app cannot be read. The same works for Google Meet (Chrome, Edge, Brave, Arc), Microsoft Teams and Slack huddles, read from the page the app shows (on Windows through UI Automation, not yet tried in a real call); these use the class names the apps ship today, so tell us in an issue when one stops working.
 - Name the speakers: type "Priya" next to **Speaker 2** (or **Others**) above the transcript and every one of their lines, and the copied note, says Priya. Clear it to go back.
 - **Summarize** a finished note on your computer: an overview, what each person said, and the action items with who owns them and when they were said. Pick a summary model in the **Model** tab (Summary model section), which recommends one for your computer: Granite 4.0 Micro (IBM, 2.1 GB, fastest) or Gemma 4 E4B (Google, 5.2 GB, best summaries). Both are optional downloads and Summaries are off until you turn them on (the Summaries switch, or downloading a model); the note never leaves your computer.
@@ -170,11 +171,14 @@ The **Insights** tab shows how dictation is going, kindly and privately:
 - **Workday streak**: days in a row with at least one dictation, Monday to Friday only. Weekends never count and never break it.
 - **Streak freezes**: you start with 5. A missed workday spends one by itself, and every 10 active workdays earns one more (10 at most). When none are left the streak starts again; your longest streak is kept.
 - **Words and speed**: words today, this week and in all, words per minute, and an estimate of the time saved against typing at 40 words a minute.
+- **This month**: words, active days, your best day, speed, time saved, and the change against last month.
+- **Every day**: a calendar of the last 26 weeks, one square per day, shaded by words.
 - **When you dictate**: words by hour of the day.
+- **Where you dictate**: the five apps you dictate into most, by words. Only app names are kept, never window titles. Turn **App insights** off and those counts are deleted.
 - **Your words** (English): the nouns and verbs you use most and the mix of word types. It is approximate. Turn **Word insights** off and those counts are deleted.
 - **Milestones** at 1,000 words and up.
 
-Insights keep totals only (counts per day, the 200 words you use most), never sentences. They stay on your computer, keep counting when history is off, and **Reset Insights** deletes them.
+Insights keep totals only (counts per day, the 200 words you use most, words per app), never sentences. They stay on your computer, keep counting when history is off, and **Reset Insights** deletes them.
 
 ## Settings
 

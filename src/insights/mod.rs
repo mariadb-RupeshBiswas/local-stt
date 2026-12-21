@@ -17,6 +17,9 @@ const TYPING_WPM: u32 = 40;
 const MILESTONES: [u64; 6] = [1_000, 10_000, 50_000, 100_000, 250_000, 1_000_000];
 const HOURS_WINDOW_DAYS: i64 = 30;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const CALENDAR_WEEKS: i64 = 26;
+const MAX_APPS: usize = 50;
+const TOP_APPS: usize = 5;
 
 // Recording runs on the worker while the UI reads and resets; one lock keeps load-modify-save whole.
 static FILE: Mutex<()> = Mutex::new(());
@@ -73,6 +76,8 @@ struct Store {
     milestones: Vec<Reached>,
     words: BTreeMap<String, WordStat>,
     pos: PosTotals,
+    /// Words dictated into each app, by the app's name; never which window or what text.
+    apps: BTreeMap<String, u64>,
 }
 
 fn path() -> PathBuf {
@@ -153,6 +158,23 @@ impl Store {
         }
     }
 
+    // ponytail: at the cap the least-used app goes, even if it was just added; fine for a top five.
+    fn count_app(&mut self, name: &str, words: u64) {
+        let name: String = name.chars().take(60).collect();
+        *self.apps.entry(name).or_insert(0) += words;
+        while self.apps.len() > MAX_APPS {
+            let least = self
+                .apps
+                .iter()
+                .min_by_key(|(_, w)| **w)
+                .map(|(n, _)| n.clone());
+            match least {
+                Some(n) => self.apps.remove(&n),
+                None => break,
+            };
+        }
+    }
+
     fn count_words(&mut self, text: &str) {
         for (word, tag) in words::extract(text) {
             let stat = self.words.entry(word).or_insert(WordStat { count: 0, tag });
@@ -183,7 +205,7 @@ impl Store {
 }
 
 /// Adds one dictation. Errors are swallowed: insights never block or break a dictation.
-pub fn record(now: &LocalNow, text: &str, duration_ms: u64, count_words: bool) {
+pub fn record(now: &LocalNow, text: &str, duration_ms: u64, count_words: bool, app: Option<&str>) {
     let word_total = words::count(text);
     if word_total == 0 {
         return;
@@ -210,6 +232,9 @@ pub fn record(now: &LocalNow, text: &str, duration_ms: u64, count_words: bool) {
     if count_words {
         store.count_words(text);
     }
+    if let Some(name) = app.map(str::trim).filter(|n| !n.is_empty()) {
+        store.count_app(name, word_total);
+    }
     store.fold_old_rows(today);
     save(&store);
 }
@@ -220,6 +245,17 @@ pub fn reset() {
     let _ = std::fs::remove_file(path());
     // A crash mid-save leaves the same data in the temp file.
     let _ = std::fs::remove_file(path().with_extension("json.tmp"));
+}
+
+/// Drops the per-app counts, keeping the rest.
+pub fn clear_apps() {
+    let _guard = file_lock();
+    if !path().exists() {
+        return;
+    }
+    let mut store = load();
+    store.apps.clear();
+    save(&store);
 }
 
 /// Drops the word counts and part-of-speech totals, keeping the rest.
@@ -246,6 +282,40 @@ pub struct View {
     pub hours: [u64; 24],
     pub words: Option<WordsView>,
     pub milestones: Vec<MilestoneView>,
+    pub month: Month,
+    pub calendar: Vec<CalendarDay>,
+    /// Top apps by words dictated; null when app insights are off.
+    pub apps: Option<Vec<AppCount>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCount {
+    pub name: String,
+    pub words: u64,
+}
+
+/// This calendar month so far, with last month's words to compare against.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Month {
+    pub month: String,
+    pub words: Option<u64>,
+    pub dictations: Option<u64>,
+    pub active_days: Option<u64>,
+    pub wpm: Option<u32>,
+    pub minutes_saved: Option<u64>,
+    pub best_day: Option<Day>,
+    pub best_day_words: Option<u64>,
+    pub words_last_month: Option<u64>,
+}
+
+/// One square of the activity calendar; words is null before Insights began.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarDay {
+    pub date: Day,
+    pub words: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -317,7 +387,7 @@ pub struct MilestoneView {
 }
 
 /// The tab's data. Also settles missed days, so freezes spend themselves without a new dictation.
-pub fn view(now: &LocalNow, word_insights: bool) -> View {
+pub fn view(now: &LocalNow, word_insights: bool, app_insights: bool) -> View {
     let _guard = file_lock();
     let mut store = load();
     let before = store.streak.clone();
@@ -327,7 +397,71 @@ pub fn view(now: &LocalNow, word_insights: bool) -> View {
     if store.streak != before {
         save(&store);
     }
-    build_view(&store, now.date, word_insights)
+    build_view(&store, now.date, word_insights, app_insights)
+}
+
+fn first_of_month(day: Day) -> Day {
+    let (y, m, _) = day.ymd();
+    Day::from_ymd(y, m, 1).unwrap_or(day)
+}
+
+fn month_view(store: &Store, today: Day) -> Month {
+    let start = first_of_month(today);
+    let last_start = first_of_month(start.prev());
+    let began = store.streak.first_day;
+    let mut words = 0;
+    let mut ms = 0;
+    let mut dictations = 0;
+    let mut active_days = 0;
+    let mut best: Option<(Day, u64)> = None;
+    for (day, row) in store.rows.range(start..=today) {
+        words += row.words;
+        ms += row.ms;
+        dictations += row.dictations;
+        if row.dictations > 0 {
+            active_days += 1;
+        }
+        if best.is_none_or(|(_, w)| row.words > w) {
+            best = Some((*day, row.words));
+        }
+    }
+    let empty = store.dictations_all() == 0;
+    // Last month counts only if Insights was running for some of it.
+    let had_last_month = began.is_some_and(|d| d < start);
+    let words_last_month = had_last_month.then(|| {
+        store
+            .rows
+            .range(last_start..start)
+            .map(|(_, r)| r.words)
+            .sum()
+    });
+    Month {
+        month: format!("{:04}-{:02}", start.ymd().0, start.ymd().1),
+        words: (!empty).then_some(words),
+        dictations: (!empty).then_some(dictations),
+        active_days: (!empty).then_some(active_days),
+        wpm: (ms > 0).then(|| (words as f64 / (ms as f64 / 60_000.0)).round() as u32),
+        minutes_saved: (!empty).then(|| minutes_saved(words, ms)),
+        best_day: best.map(|(d, _)| d),
+        best_day_words: best.map(|(_, w)| w),
+        words_last_month,
+    }
+}
+
+// Whole weeks, Monday first, ending today; days before Insights began carry no number.
+fn calendar(store: &Store, today: Day) -> Vec<CalendarDay> {
+    let monday = today.plus_days(-i64::from(today.weekday()));
+    let start = monday.plus_days(-7 * (CALENDAR_WEEKS - 1));
+    let began = store.streak.first_day;
+    let mut days = Vec::new();
+    let mut day = start;
+    while day <= today {
+        let tracked = began.is_some_and(|b| day >= b);
+        let words = tracked.then(|| store.rows.get(&day).map_or(0, |r| r.words));
+        days.push(CalendarDay { date: day, words });
+        day = day.next();
+    }
+    days
 }
 
 // Typing minutes avoided, less the minutes spent speaking; never negative.
@@ -371,7 +505,21 @@ fn words_view(store: &Store) -> Option<WordsView> {
     })
 }
 
-fn build_view(store: &Store, today: Day, word_insights: bool) -> View {
+fn top_apps(store: &Store) -> Vec<AppCount> {
+    let mut list: Vec<AppCount> = store
+        .apps
+        .iter()
+        .map(|(name, words)| AppCount {
+            name: name.clone(),
+            words: *words,
+        })
+        .collect();
+    list.sort_by(|a, b| b.words.cmp(&a.words).then_with(|| a.name.cmp(&b.name)));
+    list.truncate(TOP_APPS);
+    list
+}
+
+fn build_view(store: &Store, today: Day, word_insights: bool, app_insights: bool) -> View {
     let empty = store.dictations_all() == 0;
     let shown = streak::with_today(&store.streak, store.active(today), today);
     let week = streak::week(&store.streak, &|d| store.active(d), today);
@@ -442,6 +590,9 @@ fn build_view(store: &Store, today: Day, word_insights: bool) -> View {
                     .map(|m| m.on),
             })
             .collect(),
+        month: month_view(store, today),
+        calendar: calendar(store, today),
+        apps: app_insights.then(|| top_apps(store)),
     }
 }
 
@@ -603,8 +754,9 @@ mod tests {
             "Pricing review for the roadmap",
             4_000,
             true,
+            Some("Safari"),
         );
-        let v = serde_json::to_value(view(&at(monday(), 9), true)).unwrap();
+        let v = serde_json::to_value(view(&at(monday(), 9), true, true)).unwrap();
         let keys = |value: &serde_json::Value| -> Vec<String> {
             let mut k: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
             k.sort();
@@ -613,9 +765,12 @@ mod tests {
         assert_eq!(
             keys(&v),
             [
+                "apps",
+                "calendar",
                 "empty",
                 "hours",
                 "milestones",
+                "month",
                 "speed",
                 "streak",
                 "today",
@@ -652,12 +807,127 @@ mod tests {
         assert!(v["milestones"][1]["reachedOn"].is_null());
         assert_eq!(v["streak"]["current"], 1);
         assert_eq!(v["streak"]["freezeCap"], 10);
+        assert_eq!(
+            keys(&v["month"]),
+            [
+                "activeDays",
+                "bestDay",
+                "bestDayWords",
+                "dictations",
+                "minutesSaved",
+                "month",
+                "words",
+                "wordsLastMonth",
+                "wpm"
+            ]
+        );
+        assert_eq!(keys(&v["calendar"][0]), ["date", "words"]);
+        assert_eq!(keys(&v["apps"][0]), ["name", "words"]);
+    }
+
+    #[test]
+    fn apps_rank_by_words_hide_when_off_and_clear() {
+        let _s = sandbox();
+        record(
+            &at(monday(), 9),
+            "one two three",
+            2_000,
+            false,
+            Some("Slack"),
+        );
+        record(&at(monday(), 9), "one two", 2_000, false, Some(" Mail "));
+        record(&at(monday(), 9), "one two", 2_000, false, Some("Slack"));
+        record(&at(monday(), 9), "one", 2_000, false, None);
+        let apps = view(&at(monday(), 9), false, true).apps.unwrap();
+        let ranked: Vec<(&str, u64)> = apps.iter().map(|a| (a.name.as_str(), a.words)).collect();
+        assert_eq!(ranked, [("Slack", 5), ("Mail", 2)]);
+        assert!(view(&at(monday(), 9), false, false).apps.is_none());
+        clear_apps();
+        assert!(view(&at(monday(), 9), false, true).apps.unwrap().is_empty());
+        assert_eq!(view(&at(monday(), 9), false, true).totals.words_all, 8);
+    }
+
+    #[test]
+    fn app_list_is_capped_and_drops_the_least_used() {
+        let _s = sandbox();
+        for i in 0..MAX_APPS {
+            record(
+                &at(monday(), 9),
+                "one two",
+                2_000,
+                false,
+                Some(&format!("App {i}")),
+            );
+        }
+        record(&at(monday(), 9), "one", 2_000, false, Some("Newest"));
+        let store = load();
+        assert_eq!(store.apps.len(), MAX_APPS);
+        assert!(!store.apps.contains_key("Newest"));
+    }
+
+    #[test]
+    fn month_recap_counts_this_month_and_compares_with_the_last() {
+        let _s = sandbox();
+        record(
+            &at(day(2026, 9, 30), 9),
+            "one two three",
+            2_000,
+            false,
+            None,
+        );
+        record(&at(day(2026, 10, 1), 9), "one two", 60_000, false, None);
+        record(
+            &at(day(2026, 10, 12), 9),
+            "one two three four",
+            60_000,
+            false,
+            None,
+        );
+        record(&at(day(2026, 10, 12), 10), "five six", 60_000, false, None);
+        let m = view(&at(day(2026, 10, 14), 9), false, false).month;
+        assert_eq!(m.month, "2026-10");
+        assert_eq!(m.words, Some(8));
+        assert_eq!(m.dictations, Some(3));
+        assert_eq!(m.active_days, Some(2));
+        assert_eq!(m.wpm, Some(3));
+        assert_eq!(m.best_day, Some(day(2026, 10, 12)));
+        assert_eq!(m.best_day_words, Some(6));
+        assert_eq!(m.words_last_month, Some(3));
+    }
+
+    #[test]
+    fn a_first_month_has_no_last_month_and_an_empty_store_has_no_numbers() {
+        let _s = sandbox();
+        let m = view(&at(monday(), 9), false, false).month;
+        assert_eq!(
+            (m.words, m.active_days, m.wpm, m.best_day),
+            (None, None, None, None)
+        );
+        record(&at(monday(), 9), "one two", 3_000, false, None);
+        let m = view(&at(monday().next(), 9), false, false).month;
+        assert_eq!(m.words, Some(2));
+        assert_eq!(m.words_last_month, None);
+    }
+
+    #[test]
+    fn calendar_is_whole_weeks_to_today_with_gaps_before_the_start() {
+        let _s = sandbox();
+        let wed = monday().plus_days(2);
+        record(&at(wed, 9), "one two three", 3_000, false, None);
+        let cal = view(&at(wed.plus_days(7), 9), false, false).calendar;
+        assert_eq!(cal.first().unwrap().date.weekday(), 0);
+        assert_eq!(cal.last().unwrap().date, wed.plus_days(7));
+        assert_eq!(cal.len(), 7 * 25 + 3);
+        let words = |d: Day| cal.iter().find(|c| c.date == d).unwrap().words;
+        assert_eq!(words(monday()), None);
+        assert_eq!(words(wed), Some(3));
+        assert_eq!(words(wed.next()), Some(0));
     }
 
     #[test]
     fn empty_view_uses_nulls_not_zeros() {
         let _s = sandbox();
-        let v = serde_json::to_value(view(&at(monday(), 9), true)).unwrap();
+        let v = serde_json::to_value(view(&at(monday(), 9), true, true)).unwrap();
         assert_eq!(v["empty"], true);
         assert!(v["words"].is_null());
         assert!(v["speed"]["wpm"].is_null());
@@ -676,21 +946,28 @@ mod tests {
             "Pricing review for the roadmap",
             4_000,
             true,
+            None,
         );
-        assert!(view(&at(monday(), 9), false).words.is_none());
-        assert!(view(&at(monday(), 9), true).words.is_some());
+        assert!(view(&at(monday(), 9), false, false).words.is_none());
+        assert!(view(&at(monday(), 9), true, false).words.is_some());
         clear_words();
-        assert!(view(&at(monday(), 9), true).words.is_none());
-        assert_eq!(view(&at(monday(), 9), true).totals.words_all, 5);
+        assert!(view(&at(monday(), 9), true, false).words.is_none());
+        assert_eq!(view(&at(monday(), 9), true, false).totals.words_all, 5);
         reset();
-        assert!(view(&at(monday(), 9), true).empty);
+        assert!(view(&at(monday(), 9), true, false).empty);
     }
 
     #[test]
     fn record_without_word_counting_keeps_totals_only() {
         let _s = sandbox();
-        record(&at(monday(), 9), "pricing review roadmap", 3_000, false);
-        let v = view(&at(monday(), 9), true);
+        record(
+            &at(monday(), 9),
+            "pricing review roadmap",
+            3_000,
+            false,
+            None,
+        );
+        let v = view(&at(monday(), 9), true, false);
         assert!(v.words.is_none());
         assert_eq!(v.totals.words_today, 3);
     }
@@ -698,7 +975,7 @@ mod tests {
     #[test]
     fn file_is_private() {
         let _s = sandbox();
-        record(&at(monday(), 9), "hello there world", 2_000, false);
+        record(&at(monday(), 9), "hello there world", 2_000, false, None);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -716,9 +993,10 @@ mod tests {
             "one two three four five six",
             3_000,
             false,
+            None,
         );
-        record(&at(monday(), 14), "seven eight", 500, false);
-        let v = view(&at(monday(), 15), false);
+        record(&at(monday(), 14), "seven eight", 500, false, None);
+        let v = view(&at(monday(), 15), false, false);
         assert_eq!(v.hours[9], 6);
         assert_eq!(v.hours[14], 2);
         // 6 words in 3 s is 120 wpm; the 0.5 s dictation is too short to rate.
@@ -731,7 +1009,7 @@ mod tests {
     fn wpm_list_keeps_the_last_hundred() {
         let _s = sandbox();
         for _ in 0..105 {
-            record(&at(monday(), 9), "one two", 2_000, false);
+            record(&at(monday(), 9), "one two", 2_000, false, None);
         }
         assert_eq!(load().wpm.len(), KEEP_WPM);
     }
@@ -749,11 +1027,11 @@ mod tests {
     fn milestones_record_the_first_day_reached() {
         let _s = sandbox();
         let text = vec!["word"; 600].join(" ");
-        record(&at(monday(), 9), &text, 60_000, false);
+        record(&at(monday(), 9), &text, 60_000, false, None);
         assert!(load().milestones.is_empty());
-        record(&at(monday().next(), 9), &text, 60_000, false);
-        record(&at(monday().plus_days(2), 9), &text, 60_000, false);
-        let v = view(&at(monday().plus_days(2), 9), false);
+        record(&at(monday().next(), 9), &text, 60_000, false, None);
+        record(&at(monday().plus_days(2), 9), &text, 60_000, false, None);
+        let v = view(&at(monday().plus_days(2), 9), false, false);
         assert_eq!(v.milestones[0].reached_on, Some(monday().next()));
         assert!(v.milestones[1].reached_on.is_none());
     }
@@ -762,12 +1040,12 @@ mod tests {
     fn rows_older_than_400_days_fold_into_totals() {
         let _s = sandbox();
         let old = monday().plus_days(-500);
-        record(&at(old, 9), "one two three", 3_000, false);
-        record(&at(monday(), 9), "four five", 2_000, false);
+        record(&at(old, 9), "one two three", 3_000, false, None);
+        record(&at(monday(), 9), "four five", 2_000, false, None);
         let store = load();
         assert_eq!(store.rows.len(), 1);
         assert_eq!(store.folded.words, 3);
-        let v = view(&at(monday(), 9), false);
+        let v = view(&at(monday(), 9), false, false);
         assert_eq!(v.totals.words_all, 5);
         assert_eq!(v.totals.dictations_all, 2);
     }
@@ -775,18 +1053,18 @@ mod tests {
     #[test]
     fn view_freezes_missed_days_and_saves() {
         let _s = sandbox();
-        record(&at(monday(), 9), "one two", 2_000, false);
-        record(&at(monday().next(), 9), "one two", 2_000, false);
+        record(&at(monday(), 9), "one two", 2_000, false, None);
+        record(&at(monday().next(), 9), "one two", 2_000, false, None);
         // Thursday: Wednesday was missed, so one freeze is spent just by looking.
         let thursday = monday().plus_days(3);
-        let v = view(&at(thursday, 9), false);
+        let v = view(&at(thursday, 9), false, false);
         assert_eq!(v.streak.freezes, streak::START_FREEZES - 1);
         assert_eq!(v.streak.current, 2);
         assert_eq!(v.week[2].state, WeekState::Frozen);
         assert_eq!(v.week[3].state, WeekState::Today);
         assert_eq!(load().streak.freezes, streak::START_FREEZES - 1);
         assert_eq!(
-            view(&at(thursday, 9), false).streak.freezes,
+            view(&at(thursday, 9), false, false).streak.freezes,
             streak::START_FREEZES - 1
         );
     }
@@ -794,10 +1072,10 @@ mod tests {
     #[test]
     fn weekend_dictation_is_a_bonus_that_adds_nothing() {
         let _s = sandbox();
-        record(&at(monday(), 9), "one two", 2_000, false);
+        record(&at(monday(), 9), "one two", 2_000, false, None);
         let saturday = monday().plus_days(5);
-        record(&at(saturday, 9), "one two", 2_000, false);
-        let v = view(&at(saturday, 9), false);
+        record(&at(saturday, 9), "one two", 2_000, false, None);
+        let v = view(&at(saturday, 9), false, false);
         assert_eq!(v.week[5].state, WeekState::Bonus);
         assert_eq!(v.streak.current, 1);
     }
@@ -806,11 +1084,13 @@ mod tests {
     fn next_freeze_countdown_and_cap() {
         let mut store = Store::default();
         store.streak.active_workdays = 7;
-        let v = build_view(&store, monday(), false);
+        let v = build_view(&store, monday(), false, false);
         assert_eq!(v.streak.next_freeze_in, Some(3));
         store.streak.freezes = streak::FREEZE_CAP;
         assert_eq!(
-            build_view(&store, monday(), false).streak.next_freeze_in,
+            build_view(&store, monday(), false, false)
+                .streak
+                .next_freeze_in,
             None
         );
     }
@@ -865,7 +1145,7 @@ mod tests {
     fn demo_seed_looks_believable() {
         let _s = sandbox();
         seed_demo(&at(monday(), 10));
-        let v = view(&at(monday(), 10), true);
+        let v = view(&at(monday(), 10), true, false);
         assert_eq!(v.streak.current, 6);
         assert_eq!(v.streak.longest, 12);
         assert_eq!(v.streak.freezes, 4);

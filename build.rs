@@ -116,6 +116,7 @@ fn main() {
         "request_screen_access",
         "stop_note",
         "rename_note",
+        "set_note_folder",
         "rename_speaker",
         "delete_notes",
         "open_accessibility_settings",

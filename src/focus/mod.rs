@@ -5,6 +5,16 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+/// The app that owns the focused window ("Safari", "code"), if known; for Insights only, never logged.
+pub fn app_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::app_name();
+    #[cfg(windows)]
+    return crate::notes::callnames::foreground_exe();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    return None;
+}
+
 /// Centre of the focused window in desktop units (points on macOS, pixels on Windows), if known.
 pub fn window_centre() -> Option<(f64, f64)> {
     #[cfg(target_os = "macos")]

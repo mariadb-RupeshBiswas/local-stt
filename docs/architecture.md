@@ -147,7 +147,11 @@ The Insights tab counts, it never keeps your sentences:
    since it last looked. A missed weekday spends a streak freeze if one is left; weekends never count.
 3. With **Word insights** on, a small rule-based tagger (`src/insights/words.rs`) sorts words into
    nouns, verbs and so on, and keeps counts for the 200 words used most.
-4. Dates come from the operating system's local clock (`src/localtime/`), so "today" is your today.
+4. With **App insights** on, the app in front at the key press (`src/focus/`: NSWorkspace on
+   macOS, the foreground window's program on Windows) gets the dictation's words added to its count.
+5. The month recap and the 26-week calendar are worked out from the daily totals when the tab
+   opens; nothing extra is stored for them.
+6. Dates come from the operating system's local clock (`src/localtime/`), so "today" is your today.
 
 ## Why there are several threads
 
@@ -193,7 +197,7 @@ on a Mac, `%LOCALAPPDATA%\local-stt` on Windows (older versions used `%APPDATA%`
 | `logs/` | The troubleshooting log: events and timings, never your words |
 | `diagnostics/` | Reports you export |
 | `notes/` | One file per meeting note |
-| `insights.json` | Daily totals, the streak and your most used words, never sentences |
+| `insights.json` | Daily totals, the streak, your most used words and words per app name, never sentences |
 
 ## What uses the internet
 

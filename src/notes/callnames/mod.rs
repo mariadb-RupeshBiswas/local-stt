@@ -9,6 +9,8 @@ use std::sync::Mutex;
 mod macos;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::foreground_exe;
 
 /// Seconds between full looks at the call app; a participant list changes slowly.
 pub const EVERY_SECS: u64 = 5;

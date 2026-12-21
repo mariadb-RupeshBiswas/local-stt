@@ -505,6 +505,38 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 
+// ---------- main: Notes, folders ----------
+{
+  const { page, ctx, errors } = await open("?view=main&tab=notes&scheme=light&folders=1");
+  const panel = page.locator("#panel-notes");
+  const chips = async () => panel.locator(".note-folders .chip").allTextContents();
+  check("folder chips show All and each folder in use", (await chips()).join(",") === "All,Design", await chips());
+  check("All starts pressed and every note shows", (await panel.locator(".note-folders .chip", { hasText: "All" }).getAttribute("aria-pressed")) === "true" && (await panel.locator(".nrow").count()) === 2);
+  check("a filed note carries its folder tag in the list", (await panel.locator(".nrow", { hasText: "Design review" }).locator(".tag", { hasText: "Design" }).count()) === 1);
+  await panel.locator(".note-folders .chip", { hasText: "Design" }).click();
+  check("choosing a folder shows only its notes", (await panel.locator(".nrow").count()) === 1 && (await panel.locator(".nrow-title").first().textContent()) === "Design review");
+  await panel.locator(".note-folders .chip", { hasText: "All" }).click();
+  await panel.locator(".nrow-open").first().click();
+  await page.waitForTimeout(300);
+  const box = panel.getByRole("combobox", { name: "Folder" });
+  check("an unfiled note has an empty folder box", (await box.inputValue()) === "");
+  await box.fill("Clients");
+  await box.press("Enter");
+  await page.waitForTimeout(250);
+  check("typing a folder files the note", (await page.evaluate(() => window.__calls)).includes("set_note_folder:Clients"));
+  await panel.locator(".note-back").click();
+  await page.waitForTimeout(250);
+  check("the new folder joins the chips", (await chips()).join(",") === "All,Clients,Design", await chips());
+  check("no page errors (folders)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=notes&scheme=light");
+  check("no folders means no chip row", await page.locator("#panel-notes .note-folders").isHidden());
+  check("no page errors (no folders)", errors.length === 0, errors);
+  await ctx.close();
+}
+
 // ---------- main: Notes, the name from setup ----------
 {
   const { page, ctx } = await open("?view=main&tab=notes&scheme=light&name=Rupesh");
@@ -1567,7 +1599,7 @@ for (const dark of [false, true]) {
   await page.locator("#ins-reset").click();
   await page.waitForTimeout(300);
   const dlg = page.locator("dialog.dlg[open]");
-  check("Reset asks with the agreed words", (await dlg.locator(".dlg-title").textContent()) === "Reset Insights?" && (await dlg.locator(".dlg-body").textContent()) === "Your streak, freezes, word counts and milestones will be removed from this Mac. This can't be undone.");
+  check("Reset asks with the agreed words", (await dlg.locator(".dlg-title").textContent()) === "Reset Insights?" && (await dlg.locator(".dlg-body").textContent()) === "Your streak, freezes, word and app counts and milestones will be removed from this Mac. This can't be undone.");
   check("Cancel is focused and the confirm is Reset", (await page.evaluate(() => document.activeElement.textContent)) === "Cancel" && (await dlg.locator(".btn-danger-solid").textContent()) === "Reset");
   await dlg.locator(".btn", { hasText: "Cancel" }).click();
   check("Cancel leaves insights alone", !(await calls(page)).includes("reset_insights") && (await page.locator(".streak-num").count()) === 1);
@@ -1587,6 +1619,48 @@ for (const dark of [false, true]) {
   const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=empty&h=900");
   check("empty view shows the empty state", (await page.locator("#panel-insights .empty-title").textContent()) === "No insights yet" && (await page.locator(".streak-num").count()) === 0);
   check("no page errors (insights empty)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&h=1800", { tall: true });
+  const titles = await page.locator("#panel-insights .group-title").allTextContents();
+  check("month recap is titled with the month", titles.includes("October so far") && titles.includes("Every day"), titles);
+  const month = page.locator("#panel-insights .ins-card").filter({ has: page.locator(".stat-label", { hasText: "Active days" }) });
+  const val = async (label) => month.locator(".stat").filter({ has: page.locator(".stat-label", { hasText: new RegExp("^" + label) }) }).locator(".stat-value").textContent();
+  check("month recap shows words, active days, best day", (await val("Words")) === "6,240" && (await val("Active days")) === "11" && (await val("Best day")) === "Oct 8", [await val("Words"), await val("Best day")]);
+  check("best day label carries its words", (await month.locator(".stat-label", { hasText: "Best day" }).textContent()) === "Best day, 920 words");
+  check("change against last month is signed and names it", (await val("vs September")) === "+20%");
+  check("month line gives speed, time saved and dictations", (await month.locator(".ins-line").textContent()) === "Spoke at 128 wpm, saved 1.8 hours against typing, over 212 dictations");
+  const cal = await page.locator(".cal .cal-day").evaluateAll((els) => els.map((e) => e.className));
+  check("calendar has 26 weeks to today, Monday first", cal.length === 7 * 25 + 4, cal.length);
+  check("days before Insights began are blank, weekends are empty, busy days shaded", cal[0] === "cal-day cal-none" && cal.includes("cal-day cal-0") && cal.includes("cal-day cal-4"), cal.slice(0, 3));
+  check("calendar has a spoken summary", /^Words per day over the last 26 weeks\. \d+ active days, busiest day [\d,]+ words\.$/.test(await page.locator(".cal").getAttribute("aria-label")));
+  check("no page errors (insights month)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&h=2400", { tall: true });
+  const apps = await page.locator(".apps-list li").allTextContents();
+  check("apps rank by words", apps.length === 5 && apps[0] === "Slack6,200 words" && apps[4] === "Notes400 words", apps);
+  const sw = page.getByRole("switch", { name: "App insights" });
+  check("App insights switch starts on", (await sw.getAttribute("aria-checked")) === "true");
+  await sw.click();
+  await page.waitForTimeout(300);
+  check("App insights switch saves app_insights", (await page.evaluate(() => window.__cfg)).includes('set_config:{"app_insights":false}'));
+  check("no page errors (insights apps)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&apps=off&h=2400", { tall: true });
+  const titles = await page.locator("#panel-insights .group-title").allTextContents();
+  check("app insights off hides the apps card", !titles.includes("Where you dictate") && (await page.locator(".apps-list").count()) === 0, titles);
+  check("no page errors (insights apps off)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=firstmonth&h=1800", { tall: true });
+  check("a first month shows a dash for the change, not 0%", (await page.locator("#panel-insights .stat", { hasText: "vs September" }).locator(".stat-value").textContent()) === "-");
+  check("no page errors (insights first month)", errors.length === 0, errors);
   await ctx.close();
 }
 {

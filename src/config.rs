@@ -72,6 +72,8 @@ pub struct Config {
     pub notes_consent_seen: bool,
     /// Counts the words you use most for Insights; off deletes those counts.
     pub word_insights: bool,
+    /// Counts words per app you dictate into for Insights (app names only); off deletes those counts.
+    pub app_insights: bool,
     /// Learns your voice from your dictations so notes can tell you from people in the room; off deletes it.
     pub learn_my_voice: bool,
     /// First-run setup was finished or skipped; a config from before setup existed loads as done.
@@ -127,6 +129,7 @@ impl Default for Config {
             diagnostic_log: true,
             notes_consent_seen: false,
             word_insights: true,
+            app_insights: true,
             learn_my_voice: true,
             setup_done: false,
             user_name: None,
