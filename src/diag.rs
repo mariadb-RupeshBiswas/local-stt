@@ -788,8 +788,11 @@ mod tests {
             ..Config::default()
         };
         let json = settings_json(&cfg);
-        for secret in ["priya", "Orchid", "Quentin"] {
-            assert!(!json.contains(secret), "{secret} leaked: {json}");
+        for entry in ["priya", "Orchid", "Quentin"] {
+            assert!(
+                !json.contains(entry),
+                "a words-list entry reached the report"
+            );
         }
         let value: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["word_replacements"], 1);
