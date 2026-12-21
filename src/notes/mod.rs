@@ -414,10 +414,11 @@ fn list_matching(needle: Option<&str>) -> Vec<Listed> {
 
 // What the list shows as the title (ui noteTitle), minus the time: "Zoom call" or "Note" when untitled.
 fn label_hit(n: &Note, needle: &str) -> bool {
-    let source = n.source.as_deref().unwrap_or("").to_lowercase();
-    if !n.title.is_empty() {
-        return n.title.to_lowercase().contains(needle) || source.contains(needle);
+    // The list shows the title alone when there is one, so only it is matched.
+    if !n.title.trim().is_empty() {
+        return n.title.to_lowercase().contains(needle);
     }
+    let source = n.source.as_deref().unwrap_or("").to_lowercase();
     let label = if source.is_empty() {
         "note".to_string()
     } else {
@@ -899,11 +900,13 @@ mod tests {
         let mut titled = header("00000000000000b3", 3);
         titled.title = "Weekly sync".into();
         assert!(label_hit(&titled, "weekly"));
-        assert!(label_hit(&titled, "zoom"));
         assert!(
-            !label_hit(&titled, "call"),
+            !label_hit(&titled, "zoom"),
             "a titled note shows its title only"
         );
+        assert!(!label_hit(&titled, "call"));
+        titled.title = "  ".into();
+        assert!(label_hit(&titled, "zoom"), "a blank title counts as none");
     }
 
     #[test]
