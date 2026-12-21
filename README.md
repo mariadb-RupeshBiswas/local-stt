@@ -209,7 +209,7 @@ The recording pill shows on the screen you are typing on. Drag it anywhere: it s
 
 ## Models
 
-local-stt checks your computer (memory, processor, graphics, free disk) and only offers models that will run well on it. The best fit is marked **Recommended**; models that will not run well are greyed out with the reason.
+local-stt checks your computer (memory, processor, graphics, free disk) and only offers models that will run well on it. The best fit is marked **Recommended**: the largest model that fits when the app can use a GPU, and a smaller, faster one on a computer without one (Base on fewer than 8 CPU threads, Small on 8 or more). Models that will not run well are greyed out with the reason.
 
 | Model | Download | Good for | Needs |
 |---|---|---|---|

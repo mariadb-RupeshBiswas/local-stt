@@ -25,7 +25,8 @@ const KEEP_REPORTS: usize = 5;
 const CRASH_DAYS: u64 = 30;
 const CRASH_FRAMES: usize = 40;
 
-static ENABLED: AtomicBool = AtomicBool::new(true);
+// Unit tests never write into the real data folder's log.
+static ENABLED: AtomicBool = AtomicBool::new(!cfg!(test));
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 static FILE: Mutex<()> = Mutex::new(());
 
@@ -678,6 +679,11 @@ fn summarize_ips(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_tests_start_with_the_log_off() {
+        assert!(!ENABLED.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn the_newest_report_is_found_by_its_time_stamp() {

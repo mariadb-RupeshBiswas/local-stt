@@ -19,6 +19,13 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   older PCs with no usable GPU), so the pasted text no longer waits for a preview to finish.
   Settings says when it is paused, and it comes back once dictation is fast enough, for example
   with Whisper Base. A computer with a usable GPU keeps live text from the start.
+- Setup recommends a model by speed on a computer without a usable GPU: Base with fewer than 8
+  CPU threads, Small with 8 or more. Larger models stay available; with a GPU the largest model
+  that fits is still recommended.
+
+### Fixed
+
+- Running the unit tests no longer writes lines into the app's own troubleshooting log.
 
 ## [0.15.0] - 2026-12-21
 

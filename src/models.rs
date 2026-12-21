@@ -187,11 +187,30 @@ pub fn evaluate(hw: &Hardware, models_dir: &Path) -> Vec<Fit> {
             reasons,
         });
     }
-    // Catalog is ordered small to large, so the last supported model is the largest.
-    if let Some(best) = fits.iter_mut().rev().find(|f| f.supported) {
+    // Catalog is ordered small to large, so the last supported model under the cap is the pick.
+    let cap = speed_cap(hw);
+    if let Some(best) = fits
+        .iter_mut()
+        .rev()
+        .find(|f| f.supported && cap.is_none_or(|c| position(f.id) <= position(c)))
+    {
         best.recommended = true;
     }
     fits
+}
+
+fn position(id: ModelId) -> usize {
+    CATALOG.iter().position(|m| m.id == id).unwrap_or(0)
+}
+
+// ponytail: thread count stands in for CPU speed; a one-off timing on first run would be exact.
+/// Without a usable GPU, speed decides: a 4-thread CPU took 47 s for 11 s of speech with Small, 12 s with Base.
+fn speed_cap(hw: &Hardware) -> Option<ModelId> {
+    match (hw.gpu_accel, hw.threads) {
+        (true, _) => None,
+        (false, threads) if threads >= 8 => Some(ModelId::Small),
+        (false, _) => Some(ModelId::Base),
+    }
 }
 
 #[cfg(test)]
@@ -231,9 +250,10 @@ mod tests {
         );
     }
     #[test]
-    fn windows_8gb_quad_core_gets_small_only() {
+    fn windows_8gb_quad_core_gets_base_recommended_and_small_still_offered() {
         let f = fits(&hw(Some(8), 4, false, Some(100.0)));
-        assert!(f[1].supported && f[1].recommended);
+        assert!(f[0].supported && f[0].recommended);
+        assert!(f[1].supported && !f[1].recommended);
         assert!(!f[2].supported && f[2].reasons.iter().any(|r| r.contains("8 CPU threads")));
         assert!(!f[3].supported && f[3].reasons.iter().any(|r| r.contains("16 GB RAM")));
         assert!(f[3].reasons.iter().any(|r| r.contains("GPU")));
@@ -357,5 +377,16 @@ mod tests {
     #[test]
     fn unknown_ram_keeps_base_usable() {
         assert!(fits(&hw(None, 2, false, None))[0].supported);
+    }
+    #[test]
+    fn a_fast_cpu_without_gpu_gets_small_not_medium() {
+        let f = fits(&hw(Some(32), 16, false, Some(400.0)));
+        assert!(f[2].supported && !f[2].recommended, "Medium stays offered");
+        assert!(f[1].recommended && f[1].id == ModelId::Small);
+    }
+    #[test]
+    fn a_gpu_still_gets_the_largest_supported() {
+        let f = fits(&hw(Some(16), 4, true, Some(400.0)));
+        assert!(f[3].supported && f[3].recommended);
     }
 }
