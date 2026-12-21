@@ -24,8 +24,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Losing the microphone mid-dictation now transcribes what was already said (about 1 s of speech
-  or more) instead of discarding it.
-- A clip with only a click or a breath (under 300 ms of speech) says "No speech heard" instead of
+  or more) and puts it on the clipboard to paste, instead of discarding it.
+- A clip with only a click or a breath (under about 120 ms of speech) says "No speech heard" instead of
   pasting a made-up phrase.
 - A failed model download shows a plain reason and next step instead of curl's error text, and
   retries up to 3 times when it can resume. README lists the hosts to allow behind a firewall.
