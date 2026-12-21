@@ -123,12 +123,18 @@ pub fn hand_off() -> Option<String> {
     let current = crate::update::current();
     let existing = installed_exe();
     let kept = existing.as_ref().and_then(|p| {
-        if installed_from(&exe, p) && platform::intact(p) {
+        let ours = platform::is_ours_install(p);
+        if ours && installed_from(&exe, p) && platform::intact(p) {
             return Some((p.clone(), None));
         }
         // A copy that updated itself is newer than the build uvx cached; never put the older one over it.
-        let version = newer_than_current(installed_version(p), current)?;
-        platform::intact(p).then(|| (p.clone(), Some(version)))
+        let version = newer_kept(
+            ours,
+            || platform::intact(p),
+            || installed_version(p),
+            current,
+        )?;
+        Some((p.clone(), Some(version)))
     });
     let (installed, newer, fresh) = match kept {
         Some((p, newer)) => (p, newer, false),
@@ -175,6 +181,31 @@ fn newer_than_current(installed: Option<String>, current: &str) -> Option<String
     installed.filter(|v| crate::update::is_newer(v, current))
 }
 
+// Windows' Installed apps runs uninstall in a console that closes at exit, so a refusal there is never read.
+fn failure_needs_dialog(command: Option<&str>, started_by_a_terminal: bool) -> bool {
+    command == Some("uninstall") && !started_by_a_terminal
+}
+
+/// Shows a failed `command` in a dialog when no terminal is there to print it (Windows Installed apps).
+pub fn show_failure_dialog(command: Option<&str>, message: &str) {
+    if failure_needs_dialog(command, platform::started_by_a_terminal()) {
+        platform::show_dialog(message);
+    }
+}
+
+// Nothing is read or run from a copy that is not ours and intact: the version check executes it.
+fn newer_kept(
+    ours: bool,
+    intact: impl FnOnce() -> bool,
+    version: impl FnOnce() -> Option<String>,
+    current: &str,
+) -> Option<String> {
+    if !ours || !intact() {
+        return None;
+    }
+    newer_than_current(version(), current)
+}
+
 fn newer_installed_note(installed: &str, current: &str) -> String {
     format!("local-stt {installed} is already installed and newer than this {current}, so it was left as it is. To install {current} anyway, run `uvx local-stt@{current} install`.")
 }
@@ -185,15 +216,39 @@ fn version_from_output(out: &str) -> Option<String> {
     crate::update::valid_version(version).then(|| version.to_string())
 }
 
+const VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn version_by_running(exe: &Path) -> Option<String> {
-    let out = crate::proc::command(exe)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut cmd = crate::proc::command(exe);
+    cmd.arg("--version");
+    version_from_output(&run_with_deadline(cmd, VERSION_DEADLINE)?)
+}
+
+// Stdout of a command that succeeds within `limit`; a hung one is killed.
+fn run_with_deadline(mut cmd: std::process::Command, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    out.status
-        .success()
-        .then(|| version_from_output(&String::from_utf8_lossy(&out.stdout)))?
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().ok()? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    status.success().then_some(out)
 }
 
 /// The bundle's `CFBundleShortVersionString`, which install writes from the build's own version.
@@ -521,6 +576,13 @@ mod platform {
             .is_ok_and(|plist| plist.contains("<string>io.github.localstt</string>"))
     }
 
+    pub fn is_ours_install(_installed: &Path) -> bool {
+        app_dir().is_some_and(|a| is_ours(&a))
+    }
+
+    // A Mac uninstall runs in the terminal that typed it.
+    pub fn show_dialog(_message: &str) {}
+
     // Launched by LaunchServices or launchd (Finder, Spotlight, login item, `open`), the parent is launchd.
     pub fn started_by_a_terminal() -> bool {
         std::os::unix::process::parent_id() != 1
@@ -802,6 +864,18 @@ mod platform {
             .is_ok_and(|found| std::path::Path::new(&found) == target)
     }
 
+    pub fn is_ours_install(_installed: &Path) -> bool {
+        program_dir().is_some_and(|d| d.join(MARKER).exists())
+    }
+
+    // Popup is WScript.Shell's message box; the text goes in by environment so it is never parsed as script.
+    pub fn show_dialog(message: &str) {
+        let script = "(New-Object -ComObject WScript.Shell).Popup($env:LSTT_MSG, 0, 'local-stt', 48) | Out-Null";
+        if run_powershell(script, &[("LSTT_MSG", Path::new(message))]).is_err() {
+            crate::diag::log("install: dialog not shown");
+        }
+    }
+
     // A Start menu or login launch gets a console of its own; a terminal shares one with the shell.
     pub fn started_by_a_terminal() -> bool {
         crate::output::console_is_shared()
@@ -963,6 +1037,12 @@ mod platform {
     pub fn started_by_a_terminal() -> bool {
         false
     }
+
+    pub fn is_ours_install(_installed: &Path) -> bool {
+        true
+    }
+
+    pub fn show_dialog(_message: &str) {}
 
     pub fn intact(_installed: &Path) -> bool {
         true
@@ -1210,6 +1290,48 @@ mod tests {
         assert!(note.contains("left unchanged"), "{note}");
         assert!(!remove_command(&target, &bin).unwrap());
         assert_eq!(std::fs::read(&foreign).unwrap(), b"someone else");
+    }
+
+    #[test]
+    fn an_unowned_or_broken_copy_is_never_read_or_run() {
+        let boom = || -> Option<String> { panic!("version must not be read") };
+        assert_eq!(newer_kept(false, || true, boom, "0.14.0"), None);
+        assert_eq!(newer_kept(true, || false, boom, "0.14.0"), None);
+        let newer = || Some("0.15.0".to_string());
+        assert_eq!(
+            newer_kept(true, || true, newer, "0.14.0"),
+            Some("0.15.0".to_string())
+        );
+        assert_eq!(newer_kept(true, || true, newer, "0.15.0"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_version_run_is_killed_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let mut hung = std::process::Command::new("sh");
+        hung.args(["-c", "sleep 30"]);
+        let limit = std::time::Duration::from_millis(300);
+        assert_eq!(run_with_deadline(hung, limit), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let mut quick = std::process::Command::new("sh");
+        quick.args(["-c", "echo local-stt 0.15.0"]);
+        let out = run_with_deadline(quick, std::time::Duration::from_secs(10));
+        assert_eq!(out.as_deref().map(str::trim), Some("local-stt 0.15.0"));
+        let mut failing = std::process::Command::new("sh");
+        failing.args(["-c", "echo local-stt 0.15.0; exit 1"]);
+        assert_eq!(
+            run_with_deadline(failing, std::time::Duration::from_secs(10)),
+            None
+        );
+    }
+
+    #[test]
+    fn only_an_uninstall_with_no_terminal_gets_a_dialog() {
+        assert!(failure_needs_dialog(Some("uninstall"), false));
+        assert!(!failure_needs_dialog(Some("uninstall"), true));
+        assert!(!failure_needs_dialog(Some("install"), false));
+        assert!(!failure_needs_dialog(None, false));
     }
 
     #[test]

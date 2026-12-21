@@ -89,6 +89,38 @@ fn part_path(dest: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Deletes a model file and the partial file a cancelled download left (gigabytes); fails only when neither existed.
+pub fn delete_with_part(dest: &Path) -> std::io::Result<()> {
+    let had_part = std::fs::remove_file(part_path(dest)).is_ok();
+    match std::fs::remove_file(dest) {
+        Err(e) if had_part && e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Deletes `.part` files in `dir` untouched for `max_age`; a download in progress keeps its file fresh.
+pub fn sweep_stale_parts(dir: &Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "part") {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a >= max_age) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 struct Plan<'a> {
     allow_file_scheme_for_tests: bool,
     stopped: &'a dyn Fn() -> bool,
@@ -472,6 +504,36 @@ mod tests {
         } else {
             format!("file:///{s}")
         }
+    }
+    #[test]
+    fn delete_with_part_clears_both_and_fails_only_when_neither_exists() {
+        let dir = std::env::temp_dir().join(format!("lstt-dl-delpart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("m.bin");
+        assert!(delete_with_part(&dest).is_err());
+        std::fs::write(part_path(&dest), b"half").unwrap();
+        delete_with_part(&dest).unwrap();
+        assert!(!part_path(&dest).exists());
+        std::fs::write(&dest, b"x").unwrap();
+        std::fs::write(part_path(&dest), b"y").unwrap();
+        delete_with_part(&dest).unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn sweep_removes_only_old_part_files() {
+        let dir = std::env::temp_dir().join(format!("lstt-dl-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("m.bin.part");
+        let model = dir.join("m.bin");
+        std::fs::write(&part, b"half").unwrap();
+        std::fs::write(&model, b"whole").unwrap();
+        let week = Duration::from_secs(7 * 24 * 3600);
+        assert_eq!(sweep_stale_parts(&dir, week), 0, "a fresh part stays");
+        assert_eq!(sweep_stale_parts(&dir, Duration::ZERO), 1);
+        assert!(!part.exists() && model.exists(), "the model is never swept");
+        assert_eq!(sweep_stale_parts(&dir.join("missing"), Duration::ZERO), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn sha256_known_value() {

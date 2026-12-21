@@ -14,6 +14,8 @@ static std::atomic<int> g_llm_abort{0};
 
 extern "C" void lstt_llm_set_abort(int on) { g_llm_abort.store(on); }
 
+extern "C" int lstt_llm_get_abort() { return g_llm_abort.load() ? 1 : 0; }
+
 extern "C" void * lstt_llm_load(const char * path, int gpu_layers) {
     try {
         llama_log_set(lstt_llm_quiet, nullptr);
@@ -41,6 +43,7 @@ extern "C" int lstt_llm_generate(void * model_ptr, const char * prompt, const ch
     llama_sampler * chain = nullptr;
     int result = -1;
     try {
+        if (g_llm_abort.load()) return -4;
         auto * model = static_cast<llama_model *>(model_ptr);
         const llama_vocab * vocab = llama_model_get_vocab(model);
         int len = (int)std::strlen(prompt);
@@ -69,11 +72,15 @@ extern "C" int lstt_llm_generate(void * model_ptr, const char * prompt, const ch
         llama_sampler_chain_add(chain, llama_sampler_init_greedy());
 
         for (int i = 0; i < n; i += 512) {
+            if (g_llm_abort.load()) {
+                result = -4;
+                break;
+            }
             int count = n - i < 512 ? n - i : 512;
             if (llama_decode(ctx, llama_batch_get_one(tokens.data() + i, count)) != 0) throw 0;
         }
         std::string text;
-        for (int i = 0; i < max_tokens; i++) {
+        for (int i = 0; i < max_tokens && result != -4; i++) {
             if (g_llm_abort.load()) {
                 result = -4;
                 break;

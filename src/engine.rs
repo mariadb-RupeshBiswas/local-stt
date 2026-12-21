@@ -380,6 +380,7 @@ extern "C" {
     fn lstt_llm_load(path: *const c_char, gpu_layers: c_int) -> *mut c_void;
     fn lstt_llm_free(model: *mut c_void);
     fn lstt_llm_set_abort(on: c_int);
+    fn lstt_llm_get_abort() -> c_int;
     fn lstt_llm_generate(
         model: *mut c_void,
         prompt: *const c_char,
@@ -465,6 +466,12 @@ impl Llm {
 pub fn abort_llm(on: bool) {
     // SAFETY: sets an atomic flag in the shim; no pointers involved.
     unsafe { lstt_llm_set_abort(c_int::from(on)) }
+}
+
+/// True while a stop is pending, so the steps around a summary can end before the next one starts.
+pub fn llm_abort_requested() -> bool {
+    // SAFETY: reads an atomic flag in the shim; no pointers involved.
+    unsafe { lstt_llm_get_abort() != 0 }
 }
 
 impl Drop for Llm {

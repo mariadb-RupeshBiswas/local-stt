@@ -34,7 +34,10 @@ fn main() -> ExitCode {
                 println!("{note}");
                 Ok(())
             }
-            None => local_stt::app::run(),
+            None => {
+                sweep_abandoned_downloads();
+                local_stt::app::run()
+            }
         },
         Some("doctor") => doctor(),
         Some("call-names") => call_names(),
@@ -61,8 +64,18 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("local-stt: {e}");
+            local_stt::install::show_failure_dialog(args.first().map(String::as_str), &e);
             ExitCode::FAILURE
         }
+    }
+}
+
+// A cancelled download keeps its partial file for a resume; one untouched for a week is not coming back.
+fn sweep_abandoned_downloads() {
+    let week = std::time::Duration::from_secs(7 * 24 * 3600);
+    let removed = download::sweep_stale_parts(&paths::models_dir(), week);
+    if removed > 0 {
+        local_stt::diag::log(&format!("removed {removed} abandoned partial download(s)"));
     }
 }
 
