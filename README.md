@@ -4,7 +4,7 @@
 
 # local-stt
 
-**Free, private, offline speech-to-text for macOS and Windows.**
+**Free, private, offline dictation and speech-to-text for Mac and Windows.**
 Hold a shortcut, talk, let go: your words are typed into any app.
 Take meeting notes too: Zoom, Meet, Teams and Slack calls become a transcript with speaker names and a summary.
 A small Whisper model runs on your own laptop. No cloud, no account, no subscription. Free forever.
@@ -146,6 +146,7 @@ Open the **Notes** tab (or **New Note** in the menu bar or tray) when a call sta
 
 - Works with Zoom, Google Meet, Teams, Slack, or any app that plays sound. No bot joins the call.
 - Audio is never saved. Each few seconds of speech is transcribed and then dropped.
+- A local, private alternative to cloud meeting note-takers such as Granola and Otter: audio never leaves your computer.
 - The call's voices are told apart: when you click Stop, Others becomes **Speaker 1**, **Speaker 2** and so on. Each line from the call leaves a voice fingerprint (numbers, not audio) in memory until Stop; it is never saved. The 28 MB voice model downloads once, the first time you take a note.
 - **Learn my voice** (Settings, on by default): your own voice fingerprint is built from your dictations and kept on your computer in `voice.json`, readable only by you. Notes use it to tell you from a person sitting in the room, who then gets a Speaker label instead of Me. It is numbers, never audio, and other people's voices are never stored. Turn it off and the file is deleted.
 - Notes stay on your computer. Rename, copy or delete them; Select deletes several at once.
@@ -334,8 +335,5 @@ Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](https://
 
 Full third-party licence notices (Rust crates, bundled native code, downloadable models) are in [THIRD_PARTY_NOTICES.md](https://github.com/mariadb-RupeshBiswas/local-stt/blob/main/THIRD_PARTY_NOTICES.md).
 
-Wispr Flow, Superwhisper and other product names mentioned here are trademarks of their owners. local-stt is an independent open-source project and is not affiliated with, endorsed by or sponsored by them; the names are used only to say what local-stt can be used instead of.
+Wispr Flow, Superwhisper, Granola, Otter and other product names mentioned here are trademarks of their owners. local-stt is an independent open-source project and is not affiliated with, endorsed by or sponsored by them; the names are used only to say what local-stt can be used instead of.
 
----
-
-<sub>Keywords: free speech to text, offline dictation, local Whisper, private voice typing, voice to text for Mac, voice to text for Windows, push to talk dictation, Hindi to English speech translation, open source Wispr Flow alternative, open source Superwhisper alternative, no cloud transcription.</sub>
