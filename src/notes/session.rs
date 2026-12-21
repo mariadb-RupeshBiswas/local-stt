@@ -74,6 +74,7 @@ pub fn start(app: &AppHandle) -> Result<String, String> {
     let note = Note {
         id: id.clone(),
         title: String::new(),
+        folder: String::new(),
         started_ms,
         ended_ms: None,
         source: None,

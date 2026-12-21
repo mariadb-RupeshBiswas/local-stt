@@ -23,8 +23,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible,
 };
 
 // Each walk stops here so a large window never stalls the note.
@@ -111,6 +111,18 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         list.push(hwnd);
     }
     BOOL(1)
+}
+
+/// The foreground window's program, without ".exe" ("code", "outlook").
+pub fn foreground_exe() -> Option<String> {
+    // SAFETY: GetForegroundWindow takes nothing and may return null, which is checked.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let exe = exe_of(hwnd, &mut HashMap::new());
+    let name = exe.strip_suffix(".exe").unwrap_or(&exe);
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 // The executable file name, lowercase, of the process owning a window; empty when it cannot be read.

@@ -20,6 +20,7 @@ pub const ME: &str = "me";
 pub const OTHERS: &str = "others";
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_SPEAKER_CHARS: usize = 60;
+const MAX_FOLDER_CHARS: usize = 60;
 const FIRST_LINE_CHARS: usize = 120;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -43,6 +44,9 @@ pub struct Note {
     /// Empty means the app shows a default made from the source and start time.
     #[serde(default)]
     pub title: String,
+    /// The folder the user filed it in; empty means none. Older builds ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
     pub started_ms: u64,
     #[serde(default)]
     pub ended_ms: Option<u64>,
@@ -69,6 +73,7 @@ pub struct Note {
 pub struct Listed {
     pub id: String,
     pub title: String,
+    pub folder: String,
     pub started_ms: u64,
     pub ended_ms: Option<u64>,
     pub source: Option<String>,
@@ -400,6 +405,7 @@ fn list_matching(needle: Option<&str>) -> Vec<Listed> {
                     .unwrap_or_default(),
                 id: n.id,
                 title: n.title,
+                folder: n.folder,
                 started_ms: n.started_ms,
                 ended_ms: n.ended_ms,
                 source: n.source,
@@ -457,6 +463,15 @@ pub fn rename(id: &str, title: &str) -> std::io::Result<Note> {
     let title = clean_title(title);
     update(id, |note| {
         note.title = title;
+        Ok(())
+    })
+}
+
+/// Files the note in a folder; an empty name takes it out of any folder.
+pub fn set_folder(id: &str, folder: &str) -> std::io::Result<Note> {
+    let folder = clean(folder, MAX_FOLDER_CHARS);
+    update(id, |note| {
+        note.folder = folder;
         Ok(())
     })
 }
@@ -596,6 +611,7 @@ mod tests {
         Note {
             id: id.into(),
             title: String::new(),
+            folder: String::new(),
             started_ms: started,
             ended_ms: None,
             source: Some("Zoom".into()),
@@ -729,6 +745,27 @@ mod tests {
         assert_eq!(note.status, Status::Done);
         assert_eq!(note.segments.len(), 1);
         assert_eq!(note.ended_ms, Some(11_000));
+    }
+
+    #[test]
+    fn a_folder_holds_while_recording_and_after_and_older_files_load_without_one() {
+        let _g = sandbox();
+        const ID1: &str = "00000000000000f1";
+        const ID2: &str = "00000000000000f2";
+        begin(&header(ID1, 1)).unwrap();
+        set_folder(ID1, "  Clients\n ").unwrap();
+        append(ID1, &seg(ME, 0, "hello there")).unwrap();
+        rename(ID1, "Kickoff").unwrap();
+        assert_eq!(get(ID1).unwrap().folder, "Clients");
+        finish(ID1, 5, false, true, &HashMap::new(), &Call::none()).unwrap();
+        assert_eq!(get(ID1).unwrap().folder, "Clients");
+        assert_eq!(list()[0].folder, "Clients");
+        set_folder(ID1, "").unwrap();
+        let saved = std::fs::read_to_string(saved_path(ID1)).unwrap();
+        assert!(!saved.contains("\"folder\""));
+        let old = r#"{"id":"00000000000000f2","started_ms":5,"status":"done","segments":[]}"#;
+        std::fs::write(saved_path(ID2), old).unwrap();
+        assert_eq!(get(ID2).unwrap().folder, "");
     }
 
     #[test]

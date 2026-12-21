@@ -163,11 +163,14 @@ The **Insights** tab shows how dictation is going, kindly and privately:
 - **Workday streak**: days in a row with at least one dictation, Monday to Friday only. Weekends never count and never break it.
 - **Streak freezes**: you start with 5. A missed workday spends one by itself, and every 10 active workdays earns one more (10 at most). When none are left the streak starts again; your longest streak is kept.
 - **Words and speed**: words today, this week and in all, words per minute, and an estimate of the time saved against typing at 40 words a minute.
+- **This month**: words, active days, your best day, speed, time saved, and the change against last month.
+- **Every day**: a calendar of the last 26 weeks, one square per day, shaded by words.
 - **When you dictate**: words by hour of the day.
+- **Where you dictate**: the five apps you dictate into most, by words. Only app names are kept, never window titles. Turn **App insights** off and those counts are deleted.
 - **Your words** (English): the nouns and verbs you use most and the mix of word types. It is approximate. Turn **Word insights** off and those counts are deleted.
 - **Milestones** at 1,000 words and up.
 
-Insights keep totals only (counts per day, the 200 words you use most), never sentences. They stay on your computer, keep counting when history is off, and **Reset Insights** deletes them.
+Insights keep totals only (counts per day, the 200 words you use most, words per app), never sentences. They stay on your computer, keep counting when history is off, and **Reset Insights** deletes them.
 
 ## Settings
 

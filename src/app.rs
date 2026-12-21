@@ -96,6 +96,8 @@ pub struct Shared {
     /// The note being summarized; one at a time, since a model takes several GB of memory.
     pub summarizing: Mutex<Option<String>>,
     pub capture_slot: Mutex<Option<Slot>>,
+    /// The app in front when recording started, for Insights; only kept while app insights are on.
+    pub target_app: Mutex<Option<String>>,
     moving_by_code: AtomicBool,
     last_user_move_ms: AtomicU64,
     snap_pending: AtomicBool,
@@ -225,6 +227,7 @@ pub fn run() -> Result<(), String> {
         summary_downloading: Mutex::new(None),
         summarizing: Mutex::new(None),
         capture_slot: Mutex::new(None),
+        target_app: Mutex::new(None),
         moving_by_code: AtomicBool::new(false),
         last_user_move_ms: AtomicU64::new(0),
         snap_pending: AtomicBool::new(false),
@@ -272,6 +275,7 @@ pub fn run() -> Result<(), String> {
             crate::commands::request_screen_access,
             crate::commands::stop_note,
             crate::commands::rename_note,
+            crate::commands::set_note_folder,
             crate::commands::rename_speaker,
             crate::commands::delete_notes,
             crate::commands::open_accessibility_settings,
@@ -1187,6 +1191,12 @@ fn apply(
     let cfg = shared(app).config();
     match action {
         Action::StartRecording => {
+            // At the key press, before the pill or a slow microphone can change what is in front.
+            *lock(&shared(app).target_app) = if cfg.app_insights {
+                crate::focus::app_name()
+            } else {
+                None
+            };
             if cfg.sounds {
                 sound::play(sound::Cue::Start);
             }
@@ -1431,7 +1441,14 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
     let _ = app.emit("history-changed", ());
     // Beside record(), not in it: insights keep counting when history is off.
     let count_words = cfg.word_insights && english_output(&cfg);
-    crate::insights::record(&crate::localtime::now(), &text, duration_ms, count_words);
+    let target = lock(&s.target_app).take().filter(|_| cfg.app_insights);
+    crate::insights::record(
+        &crate::localtime::now(),
+        &text,
+        duration_ms,
+        count_words,
+        target.as_deref(),
+    );
     let _ = app.emit("insights-changed", ());
     if pasted {
         let label = if cfg.paste { "Pasted" } else { "Copied" };

@@ -341,6 +341,7 @@
       noteError: "",
       noteSeq: 0,
       noteSearch: "",
+      noteFolder: "", // the folder chip chosen in the notes list; empty shows every note
       insights: null, // the get_insights view, or null before the first load
       insightsError: "",
       insightsSeq: 0, // drops an older answer that arrives after a newer one
@@ -1282,7 +1283,8 @@
         });
       }
     });
-    var notesListView = h("div", { class: "notes-list-view" }, notesBar, notesGate, notesPick.bar, notesList);
+    var notesFolders = h("div", { class: "note-folders", role: "group", "aria-label": "Folders", hidden: true });
+    var notesListView = h("div", { class: "notes-list-view" }, notesBar, notesGate, notesFolders, notesPick.bar, notesList);
     var noteView = h("div", { class: "note-view", hidden: true });
     notesPanel.appendChild(notesListView);
     notesPanel.appendChild(noteView);
@@ -1351,7 +1353,8 @@
         h("div", { class: "hrow-meta" },
           n.title ? h("span", { text: noteTime(n.startedMs) }) : null, // an untitled note already has the time in its title
           n.title ? h("span", { class: "dot-sep", "aria-hidden": "true" }) : null,
-          recording ? h("span", { class: "tag tag-red", text: "Recording" }) : h("span", { text: noteLength(n.startedMs, n.endedMs) })
+          recording ? h("span", { class: "tag tag-red", text: "Recording" }) : h("span", { text: noteLength(n.startedMs, n.endedMs) }),
+          n.folder && S.noteFolder === "" ? h("span", { class: "tag", text: n.folder }) : null
         ),
         n.firstLine && !snippet ? h("div", { class: "nrow-first", text: n.firstLine }) : null
       );
@@ -1359,6 +1362,45 @@
       notesPick.attach(row, n.id, box);
       if (notesPick.on) open.disabled = true;
       return row;
+    }
+
+    // every folder name in use, sorted, for the chips and the folder box suggestions
+    function noteFolders() {
+      var seen = [];
+      S.noteList.forEach(function (n) { if (typeof n.folder === "string" && n.folder !== "" && seen.indexOf(n.folder) === -1) seen.push(n.folder); });
+      return seen.sort(function (a, b) { return a.localeCompare(b); });
+    }
+
+    function paintFolderChips(folders) {
+      clear(notesFolders);
+      notesFolders.hidden = folders.length === 0;
+      [""].concat(folders).forEach(function (name) {
+        notesFolders.appendChild(h("button", { class: "chip", type: "button", "aria-pressed": String(S.noteFolder === name), "data-focus": "folder-" + name, text: name === "" ? "All" : name, onclick: function () {
+          S.noteFolder = name;
+          renderNotesList();
+        } }));
+      });
+    }
+
+    function saveFolder(id, folder) {
+      Promise.resolve(invoke("set_note_folder", { id: id, folder: folder })).then(function (saved) {
+        var next = saved && typeof saved.folder === "string" ? saved.folder : folder;
+        if (S.openNote && S.openNote.id === id) S.openNote.folder = next;
+        S.noteList.forEach(function (n) { if (n.id === id) n.folder = next; });
+        announce(next ? "Moved to " + next + "." : "Removed from its folder.");
+      }).catch(function (err) { toast("Couldn't move the note: " + errText(err)); });
+    }
+
+    // a folder box with the folders already in use as suggestions; empty takes the note out
+    function folderField(note) {
+      var listId = "note-folders-" + note.id;
+      var input = h("input", { class: "speaker-input", type: "text", maxlength: "60", placeholder: "No folder", "aria-label": "Folder", list: listId, value: note.folder || "" });
+      input.addEventListener("change", function () { saveFolder(note.id, input.value.trim()); });
+      input.addEventListener("keydown", function (event) { if (event.key === "Enter") input.blur(); });
+      return h("label", { class: "speaker-field note-folder" },
+        h("span", { class: "folder-key", text: "Folder" }),
+        input,
+        h("datalist", { id: listId }, noteFolders().map(function (f) { return h("option", { value: f }); })));
     }
 
     function renderNotesList() {
@@ -1373,7 +1415,10 @@
       newNoteButton.disabled = gate !== "";
       newNoteButton.textContent = S.notes.active ? "Open Recording" : "New Note";
       var searching = S.noteQuery !== "";
-      var rows = S.noteError ? [] : S.noteList;
+      var folders = S.noteError ? [] : noteFolders();
+      if (folders.indexOf(S.noteFolder) === -1) S.noteFolder = "";
+      paintFolderChips(folders);
+      var rows = S.noteError ? [] : S.noteList.filter(function (n) { return S.noteFolder === "" || n.folder === S.noteFolder; });
       notesSelectButton.disabled = rows.length === 0 && !notesPick.on;
       notesPick.show(rows.map(function (n) { return n.id; }));
       if (!S.noteListLoaded) return;
@@ -1550,6 +1595,7 @@
       noteView.appendChild(h("div", { class: "note-top" }, back, actions));
       noteView.appendChild(title);
       noteView.appendChild(meta);
+      noteView.appendChild(folderField(note));
       noteView.appendChild(speakersRow(note));
       if (recording) {
         var timer = h("span", { class: "note-timer", text: clock(Date.now() - S.notes.active.startedMs) });
@@ -3225,6 +3271,56 @@
       return h("div", { class: "card ins-card" }, bars, axis);
     }
 
+    var MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+    // "2026-12" -> 11, the month's index; -1 when unreadable
+    function monthIndex(ym) {
+      var m = typeof ym === "string" ? ym.match(/^\d{4}-(\d{2})$/) : null;
+      return m ? +m[1] - 1 : -1;
+    }
+
+    // a change needs both months measured and a last month with words
+    function changeText(now, before) {
+      if (!isNum(now) || !isNum(before) || before === 0) return "-";
+      var pct = Math.round((now - before) / before * 100);
+      return (pct > 0 ? "+" : "") + pct + "%";
+    }
+
+    function monthCard(m) {
+      m = m || {};
+      var i = monthIndex(m.month);
+      var last = i < 0 ? "last month" : MONTH_NAMES[(i + 11) % 12];
+      var best = m.bestDay ? shortDate(m.bestDay).replace(/, \d{4}$/, "") : "-";
+      var line = "Spoke at " + (isNum(m.wpm) ? num(m.wpm) + " wpm" : "-") + ", saved " + duration(m.minutesSaved) + " against typing, over " + num(m.dictations) + " dictations";
+      return h("div", { class: "card ins-card" },
+        h("div", { class: "stats stats-4" },
+          stat(num(m.words), "Words"),
+          stat(num(m.activeDays), "Active days"),
+          stat(best, isNum(m.bestDayWords) ? "Best day, " + num(m.bestDayWords) + " words" : "Best day"),
+          stat(changeText(m.words, m.wordsLastMonth), "vs " + last)),
+        h("div", { class: "ins-line", text: line }));
+    }
+
+    // GitHub-style squares: one column per week, Monday on top; shade is the day's share of the busiest day
+    function calendarCard(days) {
+      var list = Array.isArray(days) ? days : [];
+      var peak = 0;
+      var active = 0;
+      list.forEach(function (d) {
+        if (d && isNum(d.words) && d.words > 0) { active++; if (d.words > peak) peak = d.words; }
+      });
+      var grid = h("div", { class: "cal", role: "img", "aria-label": "Words per day over the last " + Math.ceil(list.length / 7) + " weeks. " + num(active) + " active days" + (peak > 0 ? ", busiest day " + num(peak) + " words." : ".") });
+      list.forEach(function (d) {
+        var words = d ? d.words : null;
+        var level = !isNum(words) ? "none" : words === 0 || peak === 0 ? "0" : String(Math.min(4, Math.ceil(words / peak * 4)));
+        grid.appendChild(h("i", { class: "cal-day cal-" + level, title: shortDate(d && d.date) + ": " + (isNum(words) ? num(words) + " words" : "-") }));
+      });
+      var key = h("div", { class: "cal-key", "aria-hidden": "true" }, h("span", { text: "Less" }));
+      ["0", "1", "2", "3", "4"].forEach(function (l) { key.appendChild(h("i", { class: "cal-day cal-" + l })); });
+      key.appendChild(h("span", { text: "More" }));
+      return h("div", { class: "card ins-card" }, grid, key);
+    }
+
     function wordList(title, items) {
       var list = h("ol", { class: "wlist" });
       var rows = Array.isArray(items) ? items : [];
@@ -3259,6 +3355,17 @@
         mixBar(w.mix));
     }
 
+    function appsCard(apps) {
+      var list = h("ol", { class: "wlist apps-list" });
+      apps.forEach(function (a) {
+        list.appendChild(h("li", {},
+          h("span", { class: "wlist-word", text: dash(a && a.name) }),
+          h("span", { class: "wlist-count", text: num(a && a.words) + " words" })));
+      });
+      if (apps.length === 0) list.appendChild(h("li", {}, h("span", { class: "wlist-word", text: "-" })));
+      return h("div", { class: "card ins-card" }, list);
+    }
+
     function milestonesCard(list) {
       var card = h("div", { class: "card" });
       (Array.isArray(list) ? list : []).forEach(function (m) {
@@ -3272,7 +3379,7 @@
     function askResetInsights() {
       askConfirm({
         title: "Reset Insights?",
-        body: "Your streak, freezes, word counts and milestones will be removed from " + thisDevice() + ". This can't be undone.",
+        body: "Your streak, freezes, word and app counts and milestones will be removed from " + thisDevice() + ". This can't be undone.",
         confirm: "Reset",
         danger: true,
         onConfirm: function () {
@@ -3288,11 +3395,18 @@
         onChange: function (v) { patchConfig({ word_insights: v }).then(loadInsights); }
       });
       sw.el.id = "ins-words-sw";
-      S.insightsSync = sw.sync;
+      var apps = toggle({
+        label: "App insights",
+        value: function () { return !(S.config && S.config.app_insights === false); },
+        onChange: function (v) { patchConfig({ app_insights: v }).then(loadInsights); }
+      });
+      apps.el.id = "ins-apps-sw";
+      S.insightsSync = function () { sw.sync(); apps.sync(); };
       return h("div", { class: "card" },
         h("div", { class: "ins-privacy", text: "Everything here stays on " + thisDevice() + "." }),
         settingRow("Word insights", "Counts the words you use most. Off deletes the counts.", sw.el),
-        settingRow("Reset Insights", "Removes your streak, freezes, word counts and milestones.",
+        settingRow("App insights", "Counts words per app you dictate into, by app name only. Off deletes the counts.", apps.el),
+        settingRow("Reset Insights", "Removes your streak, freezes, word and app counts and milestones.",
           h("button", { class: "btn btn-danger", id: "ins-reset", type: "button", text: "Reset Insights...", onclick: askResetInsights })));
     }
 
@@ -3317,6 +3431,11 @@
         insightsPanel.appendChild(insightsTitle("Words"));
         insightsPanel.appendChild(h("div", { class: "card ins-card" }, h("div", { class: "stats stats-4" },
           stat(num(t.wordsToday), "Today"), stat(num(t.wordsWeek), "This week"), stat(num(t.wordsAll), "All time"), stat(num(t.dictationsAll), "Dictations"))));
+        var mi = monthIndex(v.month && v.month.month);
+        insightsPanel.appendChild(insightsTitle(mi < 0 ? "This month" : MONTH_NAMES[mi] + " so far"));
+        insightsPanel.appendChild(monthCard(v.month));
+        insightsPanel.appendChild(insightsTitle("Every day"));
+        insightsPanel.appendChild(calendarCard(v.calendar));
         insightsPanel.appendChild(insightsTitle("Speed and time saved"));
         insightsPanel.appendChild(h("div", { class: "card ins-card" },
           h("div", { class: "stats stats-3" },
@@ -3330,6 +3449,10 @@
           insightsPanel.appendChild(insightsTitle("Your words"));
           insightsPanel.appendChild(wordsCard(v.words));
           insightsPanel.appendChild(h("p", { class: "footnote", text: "Approximate, English only" }));
+        }
+        if (Array.isArray(v.apps)) {
+          insightsPanel.appendChild(insightsTitle("Where you dictate"));
+          insightsPanel.appendChild(appsCard(v.apps));
         }
         insightsPanel.appendChild(insightsTitle("Milestones"));
         insightsPanel.appendChild(milestonesCard(v.milestones));

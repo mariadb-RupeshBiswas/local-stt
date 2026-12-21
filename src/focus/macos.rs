@@ -1,6 +1,6 @@
 //! The frontmost window from the window list: bounds and layer need no permission.
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr};
 
 type CFTypeRef = *const c_void;
 
@@ -45,6 +45,45 @@ fn int_value(dict: CFTypeRef, key: CFTypeRef) -> Option<i32> {
         !number.is_null() && CFNumberGetValue(number, SINT32, (&mut out as *mut i32).cast())
     };
     ok.then_some(out)
+}
+
+#[link(name = "AppKit", kind = "framework")]
+extern "C" {}
+
+#[link(name = "objc")]
+extern "C" {
+    fn objc_getClass(name: *const c_char) -> *mut c_void;
+    fn sel_registerName(name: *const c_char) -> *mut c_void;
+    fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
+}
+
+// A no-argument message that returns an object or pointer; null in gives null out.
+unsafe fn send(receiver: *mut c_void, selector: &CStr) -> *mut c_void {
+    if receiver.is_null() {
+        return std::ptr::null_mut();
+    }
+    type Msg = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+    // SAFETY: objc_msgSend called with the exact signature of these getters (self, _cmd) -> id.
+    unsafe {
+        let msg: Msg = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        msg(receiver, sel_registerName(selector.as_ptr()))
+    }
+}
+
+/// The frontmost app's name from NSWorkspace ("Slack"); needs no permission.
+pub fn app_name() -> Option<String> {
+    // SAFETY: each getter returns an autoreleased object or null, read inside our own pool before it drains.
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let workspace = send(objc_getClass(c"NSWorkspace".as_ptr()), c"sharedWorkspace");
+        let app = send(workspace, c"frontmostApplication");
+        let text = send(send(app, c"localizedName"), c"UTF8String") as *const c_char;
+        let name = (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned());
+        objc_autoreleasePoolPop(pool);
+        name.filter(|n| !n.trim().is_empty())
+    }
 }
 
 /// The list runs front to back, so the first normal-layer window is the focused one.

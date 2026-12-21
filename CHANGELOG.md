@@ -6,6 +6,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Note folders: file a note in a folder from the note's Folder box (existing folders are offered as
+  you type), and pick a folder chip above the Notes list to see only its notes.
+- Insights month recap: words, active days, best day, speed and time saved this month, with the
+  change against last month, plus a calendar of the last 26 weeks shaded by words per day.
+- Insights "Where you dictate": the five apps you dictate into most, by words. Only app names are
+  kept; the App insights switch turns it off and deletes the counts.
+
 ## [0.15.0] - 2026-12-21
 
 ### Added
