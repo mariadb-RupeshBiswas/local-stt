@@ -17,8 +17,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Live text pauses on computers where speech runs slower than the live-text cadence (mostly
   older PCs with no usable GPU), so the pasted text no longer waits for a preview to finish.
-  Settings says when it is paused, and it comes back once dictation is fast enough, for example
-  with Whisper Base. A computer with a usable GPU keeps live text from the start.
+  It pauses after passes take over 3 s per 30 s of audio (one slow pass on a computer without a
+  usable GPU, two in a row with one), Settings says so, and it comes back once dictation runs
+  faster. A computer with a usable GPU keeps live text from the start.
 - Setup recommends a model by speed on a computer without a usable GPU: Base with fewer than 8
   CPU threads, Small with 8 or more. Larger models stay available; with a GPU the largest model
   that fits is still recommended.

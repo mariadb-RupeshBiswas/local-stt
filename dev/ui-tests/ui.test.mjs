@@ -1393,7 +1393,7 @@ for (const how of ["visibilitychange", "pagehide"]) {
   const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light&h=1200&livepaused=1", { tall: true });
   const descOf = (title) => page.locator(".srow", { has: page.locator(".srow-title", { hasText: title }) }).locator(".srow-desc").first().textContent();
   const live = page.getByRole("switch", { name: "Live transcription" });
-  check("a slow computer: Live transcription stays on and says why it is paused", (await live.getAttribute("aria-checked")) === "true" && (await descOf("Live transcription")) === "Paused: this computer is too slow for live text without delaying the paste. A smaller model, such as Base, may bring it back.");
+  check("a slow computer: Live transcription stays on and says why it is paused", (await live.getAttribute("aria-checked")) === "true" && (await descOf("Live transcription")) === "Paused: this computer is too slow for live text without delaying the paste. It comes back on its own once dictation runs faster.");
   await live.click();
   await page.waitForTimeout(250);
   check("turned off, the paused note gives way to the plain description", (await descOf("Live transcription")) === "Shows your words above the pill while you speak.");

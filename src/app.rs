@@ -102,8 +102,9 @@ pub struct Shared {
     overlay_gen: AtomicU64,
     // Set while the final transcription waits; with abort_previews a running preview stops at its next step.
     final_pending: AtomicBool,
-    /// Milliseconds per 30 s window of the loaded model's last full pass; 0 before any.
+    /// Milliseconds per 30 s window of the loaded model's last two full passes; 0 before any.
     pass_ms: AtomicU64,
+    prev_pass_ms: AtomicU64,
     /// Live text is held back because passes here are too slow; shown under the setting.
     pub previews_paused: AtomicBool,
     pub update: Mutex<Option<crate::update::UpdateInfo>>,
@@ -235,6 +236,7 @@ pub fn run() -> Result<(), String> {
         overlay_gen: AtomicU64::new(0),
         final_pending: AtomicBool::new(false),
         pass_ms: AtomicU64::new(0),
+        prev_pass_ms: AtomicU64::new(0),
         previews_paused: AtomicBool::new(false),
         update: Mutex::new(None),
         note: Mutex::new(None),
@@ -1350,7 +1352,12 @@ pub(crate) fn english_output(cfg: &Config) -> bool {
 fn previews_fit(app: &AppHandle) -> bool {
     let s = shared(app);
     let ms = s.pass_ms.load(Ordering::SeqCst);
-    let fit = crate::preview::worth_running((ms > 0).then_some(ms), s.hardware.gpu_accel);
+    let prev = s.prev_pass_ms.load(Ordering::SeqCst);
+    let fit = crate::preview::worth_running(
+        (ms > 0).then_some(ms),
+        (prev > 0).then_some(prev),
+        s.hardware.gpu_accel,
+    );
     let was_paused = s.previews_paused.swap(!fit, Ordering::SeqCst);
     if was_paused == fit {
         diag::log(&match (fit, ms) {
@@ -1366,7 +1373,9 @@ fn previews_fit(app: &AppHandle) -> bool {
 fn record_pass(app: &AppHandle, took: Duration, audio_ms: u64) {
     let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
     let per_window = crate::preview::per_window_ms(took_ms, audio_ms);
-    shared(app).pass_ms.store(per_window, Ordering::SeqCst);
+    let s = shared(app);
+    let last = s.pass_ms.swap(per_window, Ordering::SeqCst);
+    s.prev_pass_ms.store(last, Ordering::SeqCst);
 }
 
 pub(crate) fn transcribe_opts(cfg: &Config) -> Opts {
@@ -1673,6 +1682,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                             engine = Some(e);
                             // A new model's speed is unknown until it runs once.
                             shared(&app).pass_ms.store(0, Ordering::SeqCst);
+                            shared(&app).prev_pass_ms.store(0, Ordering::SeqCst);
                             *lock(&shared(&app).active_model) = Some(id);
                             let _ = app.emit("model-done", json!({ "id": id, "ok": true }));
                         }

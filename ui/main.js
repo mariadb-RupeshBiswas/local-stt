@@ -3002,7 +3002,7 @@
         }))),
         settingRow("Live transcription", function () {
           if (cfg().show_overlay === false) return "Needs the overlay. Turn on Show overlay to use it.";
-          if (S.livePaused && cfg().live_transcription) return "Paused: this computer is too slow for live text without delaying the paste. A smaller model, such as Base, may bring it back.";
+          if (S.livePaused && cfg().live_transcription) return "Paused: this computer is too slow for live text without delaying the paste. It comes back on its own once dictation runs faster.";
           return "Shows your words above the pill while you speak.";
         }, addSync(toggle({
           label: "Live transcription",
