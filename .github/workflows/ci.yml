@@ -8,6 +8,8 @@ on:
   pull_request:
   # release.yml runs the whole suite on the exact commit it is about to publish.
   workflow_call:
+  # a manual run also times Base and Small on the Windows CPU
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -155,8 +157,9 @@ jobs:
         env:
           LOCAL_STT_TEST_MODEL: ${{ runner.temp }}/lstt-data/models/ggml-small-q5_1.bin
         run: cargo test --locked --release --test engine
-      # A 4-core CPU-only runner stands in for a low-spec PC; the timings land in the job log.
+      # A 4-core CPU-only runner stands in for a low-spec PC; about 10 minutes, so manual runs only.
       - name: Time Base and Small on the CPU
+        if: github.event_name == 'workflow_dispatch'
         env:
           LOCAL_STT_DATA_DIR: ${{ runner.temp }}/lstt-data
           LOCAL_STT_BENCH_MODELS: ${{ runner.temp }}/lstt-data/models/ggml-base-q5_1.bin;${{ runner.temp }}/lstt-data/models/ggml-small-q5_1.bin
