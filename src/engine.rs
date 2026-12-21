@@ -38,6 +38,7 @@ extern "C" {
     fn lstt_set_abort(on: c_int);
     fn lstt_gpu_off();
     fn lstt_gpu_name(out: *mut c_char, out_len: c_int) -> c_int;
+    fn whisper_print_system_info() -> *const c_char;
     #[cfg(unix)]
     fn lstt_redirect_stderr(path: *const c_char) -> c_int;
     #[cfg(windows)]
@@ -111,6 +112,18 @@ pub fn gpu_device() -> Option<String> {
     }
     let len = out.iter().position(|&b| b == 0).unwrap_or(out.len());
     Some(String::from_utf8_lossy(&out[..len]).trim().to_string())
+}
+
+/// The CPU features whisper.cpp was built with, such as "AVX2 = 1", for reports and benchmarks.
+pub fn system_info() -> String {
+    cpu_can_run().map_or_else(
+        |e| e,
+        |()| {
+            // SAFETY: whisper returns a pointer to its own static NUL-terminated buffer.
+            let info = unsafe { CStr::from_ptr(whisper_print_system_info()) };
+            info.to_string_lossy().trim().to_string()
+        },
+    )
 }
 
 /// Stops any running preview pass (and refuses new ones) until called with false.

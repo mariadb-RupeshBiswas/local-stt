@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "local-stt"
 version = "0.15.0"
-description = "Free, local, private push-to-talk speech-to-text (voice typing) and meeting notes for macOS and Windows. Runs a small Whisper model on your laptop: no cloud, no account, no subscription."
+description = "Free offline dictation app for Mac (macOS) and Windows: push-to-talk speech-to-text (voice typing) into any app, plus private meeting notes. Runs Whisper on your laptop: no cloud, no account, no subscription. Open-source Wispr Flow and Superwhisper alternative."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
@@ -16,16 +16,25 @@ keywords = [
   "macos", "windows", "hindi", "voice-to-text", "speech-recognition",
   "voice-dictation", "meeting-notes", "wispr-flow-alternative", "superwhisper-alternative",
   "meeting-transcription", "speaker-diarization", "zoom", "dictation-app", "offline-speech-recognition",
+  "offline-dictation", "wisprflow-alternative", "granola-alternative",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: MacOS X",
   "Environment :: Win32 (MS Windows)",
+  "Environment :: GPU",
   "Intended Audience :: End Users/Desktop",
+  "Natural Language :: English",
   "Operating System :: MacOS",
+  "Operating System :: MacOS :: MacOS X",
   "Operating System :: Microsoft :: Windows",
+  "Operating System :: Microsoft :: Windows :: Windows 10",
+  "Operating System :: Microsoft :: Windows :: Windows 11",
   "Programming Language :: Rust",
+  "Topic :: Adaptive Technologies",
+  "Topic :: Multimedia :: Sound/Audio :: Capture/Recording",
   "Topic :: Multimedia :: Sound/Audio :: Speech",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Topic :: Office/Business",
   "Topic :: Utilities",
 ]

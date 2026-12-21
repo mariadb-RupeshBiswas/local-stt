@@ -3,16 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>local-stt: free offline speech-to-text for Mac and Windows</title>
-<meta name="description" content="Free, private push-to-talk dictation and meeting notes for macOS and Windows. Local Whisper types into any app. No cloud, no account, MIT.">
+<title>local-stt: free offline dictation for Mac and Windows</title>
+<meta name="description" content="Free offline dictation and voice typing for Mac and Windows. Hold a key, talk, and local Whisper types into any app. Open-source Wispr Flow alternative.">
 <link rel="canonical" href="https://mariadb-rupeshbiswas.github.io/local-stt/">
 <link rel="alternate" type="application/atom+xml" title="local-stt: what's new" href="whats-new.xml">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="color-scheme" content="light dark">
 <meta name="google-site-verification" content="fbYk31t27VUaekTpTjP-pUx_mn0cJcpCCf4EnieyeiY">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="local-stt">
-<meta property="og:title" content="local-stt: free offline speech-to-text for Mac and Windows">
+<meta property="og:title" content="local-stt: free offline dictation for Mac and Windows">
 <meta property="og:description" content="Hold a shortcut, talk, let go: your words are typed into any app. Private meeting notes with speaker names. Whisper runs on your own laptop.">
 <meta property="og:url" content="https://mariadb-rupeshbiswas.github.io/local-stt/">
 <meta property="og:image" content="https://mariadb-rupeshbiswas.github.io/local-stt/social-preview.png">
@@ -25,7 +27,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "local-stt",
-  "description": "Free, private push-to-talk speech-to-text and meeting notes for macOS and Windows. A local Whisper model types your words into any app.",
+  "description": "Free offline dictation and voice typing for Mac and Windows. Hold a key, talk, and local Whisper types into any app. Open-source Wispr Flow alternative.",
   "applicationCategory": "UtilitiesApplication",
   "operatingSystem": "macOS 11 or later, Windows 10, Windows 11",
   "url": "https://mariadb-rupeshbiswas.github.io/local-stt/",
@@ -33,6 +35,14 @@
   "image": "https://mariadb-rupeshbiswas.github.io/local-stt/social-preview.png",
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
+  "featureList": [
+    "Push-to-talk dictation into any app",
+    "Hands-free mode",
+    "Works offline after a one-time model download",
+    "99 languages",
+    "Private meeting notes with speaker names"
+  ],
+  "softwareRequirements": "uv",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
   "sameAs": [
     "https://github.com/mariadb-RupeshBiswas/local-stt",
@@ -99,7 +109,7 @@
 
 <main>
   <section class="hero">
-    <h1><em>Free, private, offline</em> speech-to-text for Mac and Windows</h1>
+    <h1><em>Free, private, offline</em> dictation and speech-to-text for Mac and Windows</h1>
     <p class="lead">Hold a shortcut, talk, let go: your words are typed into any app. Take meeting notes too, with speaker names and a summary. A small Whisper model runs on your own laptop. No cloud, no account, no subscription.</p>
 
     <div class="install">
@@ -130,10 +140,12 @@ uvx local-stt</code></pre>
     <div class="card"><h3>99 languages</h3><p>Speak Hindi, Bengali, Tamil, Spanish, Chinese and more. Get English text, or keep the language you spoke.</p></div>
     <div class="card"><h3>Smart formatting</h3><p>Fillers go, spacing is fixed, and "point one, point two" becomes a numbered list. Rules in the app, the same every time.</p></div>
     <div class="card"><h3>No telemetry</h3><p>No analytics, no crash reporting, no account. Audio is never written to disk.</p></div>
+    <div class="card"><h3>Your own words</h3><p>Teach it names and terms: replace what Whisper hears with how you want it written, and give it a vocabulary list as spelling hints.</p></div>
+    <div class="card"><h3>Insights</h3><p>A workday streak and the words you use most, counted on your computer and never sent anywhere.</p></div>
   </div>
   <picture>
     <source srcset="site/history-dark.png" media="(prefers-color-scheme: dark)">
-    <img class="shot" src="site/history-light.png" width="1444" height="900" loading="lazy" alt="The local-stt window: a searchable history of past dictations">
+    <img class="shot" src="site/history-light.png" width="880" height="876" loading="lazy" alt="The local-stt window: a searchable history of past dictations">
   </picture>
 
   <h2 id="notes">Private meeting notes</h2>
@@ -142,8 +154,10 @@ uvx local-stt</code></pre>
     <div class="card"><h3>Speaker names</h3><p>Each voice in the call is told apart and named from the call app's video tiles, so the transcript says who said what.</p></div>
     <div class="card"><h3>Local summaries</h3><p>An optional local model writes an overview, what each person said, and the action items with their owners. The note never leaves your computer.</p></div>
   </div>
+  <p>A local, private alternative to cloud meeting note-takers such as Granola and Otter: audio never leaves your computer.</p>
+  <img class="shot" src="site/notes-light.png" width="1440" height="1042" loading="lazy" alt="A meeting note in local-stt: each voice told apart, a summary written on your computer, and the transcript">
 
-  <h2>An open-source alternative to Wispr Flow and Superwhisper</h2>
+  <h2>A free, open-source alternative to Wispr Flow and Superwhisper</h2>
   <p>local-stt does the same job, push-to-talk dictation into any app, with a speech model that runs entirely on your device. It is MIT licensed, free with no paid tier or usage limits, and works the same way on macOS and Windows. Built with Rust, Tauri and <a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a>.</p>
 
   <h2 id="faq">FAQ</h2>
@@ -156,6 +170,8 @@ uvx local-stt</code></pre>
     <dd>No. Audio stays in memory and is dropped after each dictation. The app only goes online to download a model, for an optional daily version check, and for updates you start.</dd>
     <dt>What do I need?</dt>
     <dd>A Mac with Apple silicon (M1 or later) on macOS 11 or later, or a 64-bit PC with Windows 10 or 11. About 4 GB of memory and 200 MB of disk for the default model. Meeting notes need macOS 14.6 or later on a Mac.</dd>
+    <dt>Is there a free offline voice typing app for Windows 10 and 11?</dt>
+    <dd>Yes. local-stt runs a Whisper model on your PC and types into any app with Ctrl + Alt. Install it with winget and uvx; no account and no subscription.</dd>
     <dt>Does it work on Linux?</dt>
     <dd>Not yet. The shortcut and the paste need code for each desktop system.</dd>
     <dt>How is this different from built-in dictation?</dt>

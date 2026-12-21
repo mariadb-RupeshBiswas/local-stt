@@ -1,6 +1,8 @@
 # Insights tab: design
 
-Status: built, 2026-10-11. Branch `feature/insights` (draft PR), stacked on `feature/note-taker`.
+> Historical record, written 11 Oct 2026; the code may have changed since. Read [the architecture tour](../../architecture.md) and the [CHANGELOG](../../../CHANGELOG.md) for how it works today.
+
+Status (at the time): built, 2026-10-11. Branch `feature/insights` (draft PR), stacked on `feature/note-taker`.
 
 ## Goal
 

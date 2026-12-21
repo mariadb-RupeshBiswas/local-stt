@@ -6,6 +6,28 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Whisper Base (56 MB), a smaller model for older or low-memory PCs: it needs 2 GB RAM and runs
+  faster on a slow processor, at some cost in accuracy. Pick it in the Model tab or with
+  `local-stt fetch-model base`.
+- The app icon at the top of the README.
+
+### Changed
+
+- Live text pauses on computers where speech runs slower than the live-text cadence (mostly
+  older PCs with no usable GPU), so the pasted text no longer waits for a preview to finish.
+  It pauses after passes take over 3 s per 30 s of audio (one slow pass on a computer without a
+  usable GPU, two in a row with one), Settings says so, and it comes back once dictation runs
+  faster. A computer with a usable GPU keeps live text from the start.
+- Setup recommends a model by speed on a computer without a usable GPU: Base with fewer than 8
+  CPU threads, Small with 8 or more. Larger models stay available; with a GPU the largest model
+  that fits is still recommended.
+
+### Fixed
+
+- Running the unit tests no longer writes lines into the app's own troubleshooting log.
+
 ## [0.15.0] - 2026-12-21
 
 ### Added

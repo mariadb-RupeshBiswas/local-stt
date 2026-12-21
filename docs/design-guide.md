@@ -9,9 +9,9 @@ explains the choices behind them, so new work feels like the rest of the app.
 1. **Private by default.** Speech is turned into text on the user's computer. Network use is
    limited to the pinned model downloads, the daily version check (which can be turned off)
    and an update the user starts. No telemetry, no accounts.
-2. **Quiet.** The app lives in the menu bar or tray. It never steals focus, never opens a
-   window on its own except on first run, and shows news (an update) as a banner or menu
-   item, never a modal.
+2. **Quiet.** The app lives in the menu bar or tray. It never steals focus. It opens the main window on its own only for first-run setup, after
+   an update finishes, or when the chosen model still has to download; the call toast appears
+   only while Detect calls is on. News (an update) shows as a banner or menu item, never a modal.
 3. **Obvious state.** When the microphone or system audio is in use, the pill says so.
    Anything that runs in the background has a visible way to stop it.
 4. **Reversible, or asked first.** Deleting asks once and says it cannot be undone. Turning
@@ -126,6 +126,8 @@ transcribing, a smaller second line names the model in use ("Whisper Medium"); i
 |---|---|---|
 | Unit | `#[cfg(test)]` next to the code | Pure logic and file handling |
 | Engine | `tests/engine.rs` with a real model | whisper.cpp through the shim |
+| Voices | `tests/voices.rs` with the real voice model | sherpa-onnx fingerprints and speaker grouping |
+| Summary | `tests/summary.rs` with a summary model (local only) | llama.cpp through `llm_shim.cpp` |
 | UI checks | `dev/ui-tests` against `dev/preview.html` | Layout, keyboard, copy, contrast, both themes |
 | Windows end-to-end | `dev/windows-e2e.ps1` in CI | Install, shortcut, pill, hand-off, report, uninstall |
 | Manual | Your own Mac or PC | The shortcut, paste, microphone and permission prompts that CI cannot drive |
