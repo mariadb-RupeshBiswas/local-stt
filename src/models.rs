@@ -99,7 +99,7 @@ pub fn path(models_dir: &Path, id: ModelId) -> PathBuf {
 }
 
 pub fn delete(models_dir: &Path, id: ModelId) -> Result<(), String> {
-    std::fs::remove_file(path(models_dir, id))
+    crate::download::delete_with_part(&path(models_dir, id))
         .map_err(|e| format!("cannot delete {}: {e}", info(id).label))
 }
 
@@ -287,6 +287,24 @@ mod tests {
         assert!(path(&dir, ModelId::Small).is_file());
         assert!(!path(&dir, ModelId::Medium).exists());
         assert!(delete(&dir, ModelId::Medium).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn delete_also_clears_a_cancelled_downloads_part_file() {
+        let dir = std::env::temp_dir().join(format!("lstt-delete-part-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(format!("{}.part", info(ModelId::Medium).file));
+        std::fs::write(&part, b"half").unwrap();
+        delete(&dir, ModelId::Medium).unwrap();
+        assert!(!part.exists());
+        std::fs::write(path(&dir, ModelId::Small), b"x").unwrap();
+        std::fs::write(
+            dir.join(format!("{}.part", info(ModelId::Small).file)),
+            b"y",
+        )
+        .unwrap();
+        delete(&dir, ModelId::Small).unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

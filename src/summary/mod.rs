@@ -88,7 +88,7 @@ pub fn path(models_dir: &Path, id: SummaryModelId) -> PathBuf {
 }
 
 pub fn delete(models_dir: &Path, id: SummaryModelId) -> Result<(), String> {
-    std::fs::remove_file(path(models_dir, id))
+    crate::download::delete_with_part(&path(models_dir, id))
         .map_err(|e| format!("cannot delete {}: {e}", info(id).label))
 }
 
@@ -213,6 +213,18 @@ mod tests {
             free_disk_gb: disk,
             cpu_missing: Vec::new(),
         }
+    }
+
+    #[test]
+    fn delete_also_clears_a_cancelled_downloads_part_file() {
+        let dir = std::env::temp_dir().join(format!("lstt-sum-delpart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(format!("{}.part", info(SummaryModelId::GraniteMicro).file));
+        std::fs::write(&part, b"half").unwrap();
+        delete(&dir, SummaryModelId::GraniteMicro).unwrap();
+        assert!(!part.exists());
+        assert!(delete(&dir, SummaryModelId::GraniteMicro).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn fits(h: &Hardware) -> Vec<Fit> {
