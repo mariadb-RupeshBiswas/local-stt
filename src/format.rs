@@ -572,21 +572,27 @@ pub fn apply_replacements(text: &str, rules: &[WordReplacement]) -> String {
 // The shim keeps 112 tokens of hint; an uncommon name costs about one token per 2.5 characters, so whole entries fit.
 const MAX_PROMPT_CHARS: usize = 300;
 
-/// The words list as Whisper's spelling hint: entries in order, as many whole ones as fit.
-pub fn vocabulary_prompt(vocabulary: &[String]) -> Option<String> {
-    let mut prompt = String::new();
+/// The entries that fit the spelling hint: trimmed, in order, whole ones only.
+pub fn prompt_entries(vocabulary: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
     for entry in vocabulary {
         let entry = entry.trim();
-        let joined = prompt.chars().count() + entry.chars().count() + 2;
+        let joined = used + entry.chars().count() + 2;
         if entry.is_empty() || joined > MAX_PROMPT_CHARS {
             continue;
         }
-        if !prompt.is_empty() {
-            prompt.push_str(", ");
-        }
-        prompt.push_str(entry);
+        used += if kept.is_empty() { 0 } else { 2 };
+        used += entry.chars().count();
+        kept.push(entry.to_string());
     }
-    (!prompt.is_empty()).then_some(prompt)
+    kept
+}
+
+/// The words list as Whisper's spelling hint: entries in order, as many whole ones as fit.
+pub fn vocabulary_prompt(vocabulary: &[String]) -> Option<String> {
+    let kept = prompt_entries(vocabulary);
+    (!kept.is_empty()).then(|| kept.join(", "))
 }
 
 fn plain_words(text: &str) -> Vec<String> {
@@ -596,11 +602,27 @@ fn plain_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// True when the transcript is only a run of two or more words copied from the prompt, which Whisper does on near-silence.
-pub fn echoes_prompt(transcript: &str, prompt: &str) -> bool {
+/// True when the transcript is exactly a run of two or more whole prompt entries, which Whisper does on near-silence.
+pub fn echoes_prompt(transcript: &str, entries: &[String]) -> bool {
     let heard = plain_words(transcript);
-    let sent = plain_words(prompt);
-    heard.len() >= 2 && sent.windows(heard.len()).any(|w| w == heard.as_slice())
+    let entries: Vec<Vec<String>> = entries
+        .iter()
+        .map(|e| plain_words(e))
+        .filter(|w| !w.is_empty())
+        .collect();
+    for start in 0..entries.len() {
+        let mut run: Vec<String> = Vec::new();
+        for (n, entry) in entries[start..].iter().enumerate() {
+            run.extend(entry.iter().cloned());
+            if run.len() > heard.len() {
+                break;
+            }
+            if n >= 1 && run == heard {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1021,26 +1043,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_transcript_that_only_repeats_the_prompt_is_an_echo() {
-        let prompt = "Kubernetes, Priya Patel, Orchid";
-        assert!(echoes_prompt("Kubernetes, Priya Patel, Orchid.", prompt));
-        assert!(echoes_prompt("priya patel", prompt));
-        assert!(echoes_prompt("Kubernetes Priya", prompt));
+    fn entries(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]
-    fn real_speech_and_single_words_are_not_an_echo() {
-        let prompt = "Kubernetes, Priya Patel, Orchid";
+    fn a_transcript_that_only_repeats_the_prompt_is_an_echo() {
+        let list = entries(&["Kubernetes", "Priya Patel", "Orchid"]);
+        assert!(echoes_prompt("Kubernetes, Priya Patel, Orchid.", &list));
+        assert!(echoes_prompt("Kubernetes Priya Patel", &list));
+        assert!(echoes_prompt("priya patel orchid", &list));
+    }
+
+    #[test]
+    fn real_speech_and_single_entries_are_not_an_echo() {
+        let list = entries(&["Kubernetes", "Priya Patel", "Orchid"]);
         assert!(
-            !echoes_prompt("Kubernetes", prompt),
+            !echoes_prompt("Kubernetes", &list),
             "one name may be the whole dictation"
         );
-        assert!(!echoes_prompt("Ask Priya Patel about Kubernetes.", prompt));
         assert!(
-            !echoes_prompt("Orchid Kubernetes", prompt),
+            !echoes_prompt("Priya Patel", &list),
+            "a two-word name is still one entry"
+        );
+        assert!(
+            !echoes_prompt("Kubernetes Priya", &list),
+            "a cut-off entry is not a run of whole ones"
+        );
+        assert!(!echoes_prompt("Ask Priya Patel about Kubernetes.", &list));
+        assert!(
+            !echoes_prompt("Orchid Kubernetes", &list),
             "out of order is not the prompt"
         );
-        assert!(!echoes_prompt("", prompt));
+        assert!(!echoes_prompt("", &list));
+        let dotted = entries(&["Node.js", "Wi-Fi"]);
+        assert!(!echoes_prompt("Node.js", &dotted));
+        assert!(!echoes_prompt("Wi-Fi", &dotted));
+        assert!(echoes_prompt("Node.js, Wi-Fi", &dotted));
     }
 }
