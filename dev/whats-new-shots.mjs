@@ -92,6 +92,10 @@ const SHOTS = [
     id: "words",
     alt: "Settings, Words: replace what you say with how you want it written, and teach Whisper your names",
     url: "?view=main&tab=settings&scheme=light",
+    prepare: async (page) => {
+      await page.locator("text=Replacements").first().evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(300);
+    },
     needs: ["text=Replacements"],
     clip: ".pv-window",
     marks: [{ target: "text=Replacements", title: "Say it, get it spelled your way", sub: "Names and terms come out right every time", side: "right" }],
@@ -106,12 +110,16 @@ const SHOTS = [
     },
     needs: ["[class*=snippet]"],
     clip: ".pv-window",
-    marks: [{ target: "[class*=snippet]", title: "Find a note by what was said", sub: "The matching line is shown under the title", side: "right" }],
+    marks: [{ target: "[class*=snippet]", title: "Find a note by what was said", sub: "The matching line is shown under the title", side: "below" }],
   },
   {
     id: "download-cancel",
     alt: "A model download in progress with a Cancel button: stop it and resume later where it left off",
     url: "?view=main&tab=model&scheme=light&download=medium",
+    prepare: async (page) => {
+      await page.locator("button:text-is('Cancel')").first().evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(300);
+    },
     needs: ["button:text-is('Cancel')"],
     clip: ".pv-window",
     marks: [{ target: "button:text-is('Cancel')", title: "Stop a download you started by mistake", sub: "It resumes later where it left off", side: "left" }],
