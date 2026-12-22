@@ -570,7 +570,7 @@ pub fn apply_replacements(text: &str, rules: &[WordReplacement]) -> String {
 }
 
 // The shim keeps 112 tokens of hint; an uncommon name costs about one token per 2.5 characters, so whole entries fit.
-const MAX_PROMPT_CHARS: usize = 300;
+pub const MAX_PROMPT_CHARS: usize = 300;
 
 /// The entries that fit the spelling hint: trimmed, in order, whole ones only.
 pub fn prompt_entries(vocabulary: &[String]) -> Vec<String> {
@@ -602,7 +602,39 @@ fn plain_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// True when the transcript is exactly a run of two or more whole prompt entries, which Whisper does on near-silence.
+// Lowest entry index still free after covering all of `heard` with entries in prompt order, gaps allowed; per count 0, 1, 2+.
+fn in_prompt_order(heard: &[String], entries: &[Vec<String>]) -> [Option<usize>; 3] {
+    let mut next = vec![[None::<usize>; 3]; heard.len() + 1];
+    next[0][0] = Some(0);
+    for pos in 0..heard.len() {
+        for count in 0..3 {
+            let Some(from) = next[pos][count] else {
+                continue;
+            };
+            for (j, entry) in entries.iter().enumerate().skip(from) {
+                if !heard[pos..].starts_with(entry) {
+                    continue;
+                }
+                let slot = &mut next[pos + entry.len()][(count + 1).min(2)];
+                if slot.is_none_or(|k| j + 1 < k) {
+                    *slot = Some(j + 1);
+                }
+            }
+        }
+    }
+    next[heard.len()]
+}
+
+// "Orchid, Orchid, Orchid": whole entries in prompt order, said over again (the last pass may be cut off).
+fn loops_entries(heard: &[String], entries: &[Vec<String>]) -> bool {
+    (1..heard.len()).any(|period| {
+        let repeats = (period..heard.len()).all(|i| heard[i] == heard[i - period]);
+        let once = in_prompt_order(&heard[..period], entries);
+        repeats && (once[1].is_some() || once[2].is_some())
+    })
+}
+
+/// True when the transcript is only whole prompt entries played back (two or more, in order, or looped); one entry is kept.
 pub fn echoes_prompt(transcript: &str, entries: &[String]) -> bool {
     let heard = plain_words(transcript);
     let entries: Vec<Vec<String>> = entries
@@ -610,19 +642,151 @@ pub fn echoes_prompt(transcript: &str, entries: &[String]) -> bool {
         .map(|e| plain_words(e))
         .filter(|w| !w.is_empty())
         .collect();
-    for start in 0..entries.len() {
-        let mut run: Vec<String> = Vec::new();
-        for (n, entry) in entries[start..].iter().enumerate() {
-            run.extend(entry.iter().cloned());
-            if run.len() > heard.len() {
-                break;
+    // Dictating one entry, even one like "Bora Bora", is real speech.
+    if heard.is_empty() || entries.contains(&heard) {
+        return false;
+    }
+    in_prompt_order(&heard, &entries)[2].is_some() || loops_entries(&heard, &entries)
+}
+
+// ---------- spoken edits ----------
+
+// Longest phrase first, so "start a new paragraph" is not read as "new paragraph" after a stray "start a".
+const BREAKS: &[(&[&str], &str)] = &[
+    (&["start", "a", "new", "paragraph"], "\n\n"),
+    (&["new", "paragraph"], "\n\n"),
+    (&["new", "line"], "\n"),
+    (&["newline"], "\n"),
+    (&["next", "line"], "\n"),
+    (&["line", "break"], "\n"),
+    (&["skip", "a", "line"], "\n"),
+];
+const MARKS: [char; 4] = ['.', '!', '?', ','];
+
+/// Spoken "new line" / "new paragraph" and "scratch that" as edits; only for one dictation, never a saved note.
+pub fn spoken_edits(text: &str) -> String {
+    let mut edited = spoken_breaks(text);
+    while let Some(next) = scratch_once(&edited) {
+        edited = next;
+    }
+    edited
+}
+
+// A command counts only as its own clause, so "a new line of products" stays text; returns where its trailing mark ends.
+fn standalone(text: &str, start: usize, end: usize) -> Option<usize> {
+    let before = text[..start].trim_end_matches([' ', '\t']);
+    if !(before.is_empty() || before.ends_with(['.', '!', '?', ',', '\n'])) {
+        return None;
+    }
+    let rest = &text[end..];
+    let after = rest.trim_start_matches(MARKS);
+    let marks = rest.len() - after.len();
+    let closed = after.is_empty() || (marks > 0 && after.starts_with(char::is_whitespace));
+    closed.then_some(end + marks)
+}
+
+// The words of a spoken phrase sit side by side, with only spaces between them.
+fn spaced(text: &str, span: &[Word]) -> bool {
+    span.windows(2)
+        .all(|pair| text[pair[0].end..pair[1].start].chars().all(|c| c == ' '))
+}
+
+fn push_after_break(out: &mut String, chunk: &str, pending_capital: &mut bool) {
+    if !*pending_capital {
+        out.push_str(chunk);
+        return;
+    }
+    let chunk = chunk.trim_start();
+    if !chunk.is_empty() {
+        out.push_str(&capitalize_first(chunk));
+        *pending_capital = false;
+    }
+}
+
+fn spoken_breaks(text: &str) -> String {
+    let ws = words(text);
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut pending_capital = false;
+    let mut i = 0;
+    while i < ws.len() {
+        let hit = BREAKS.iter().find_map(|(phrase, brk)| {
+            let span = ws.get(i..i + phrase.len())?;
+            let same = span.iter().zip(*phrase).all(|(w, p)| lower(text, *w) == *p);
+            if !same || !spaced(text, span) {
+                return None;
             }
-            if n >= 1 && run == heard {
-                return true;
-            }
+            let end = standalone(text, ws[i].start, span.last()?.end)?;
+            Some((phrase.len(), end, *brk))
+        });
+        let Some((len, end, brk)) = hit else {
+            i += 1;
+            continue;
+        };
+        push_after_break(&mut out, &text[copied..ws[i].start], &mut pending_capital);
+        out.truncate(out.trim_end_matches([' ', '\t']).len());
+        // The comma Whisper puts before a spoken command is not part of the text.
+        if out.ends_with(',') {
+            out.pop();
+        }
+        out.push_str(brk);
+        pending_capital = true;
+        copied = end;
+        i += len;
+    }
+    push_after_break(&mut out, &text[copied..], &mut pending_capital);
+    out
+}
+
+// Start of the last sentence or clause in `before`: just after the last mark (or any newline) that is followed by a space.
+fn cut_start(before: &str, marks: &[char]) -> usize {
+    let mut cut = 0;
+    for (i, c) in before.char_indices() {
+        let next = &before[i + c.len_utf8()..];
+        if c == '\n' || (marks.contains(&c) && next.starts_with(char::is_whitespace)) {
+            cut = before.len() - next.len();
         }
     }
-    false
+    cut + before[cut..].len() - before[cut..].trim_start_matches([' ', '\t']).len()
+}
+
+// ponytail: one "scratch that" drops the sentence (or clause after a comma) before it; splitting at ". " keeps "Mr.".
+fn scratch_once(text: &str) -> Option<String> {
+    for pair in words(text).windows(2) {
+        if lower(text, pair[0]) != "scratch"
+            || lower(text, pair[1]) != "that"
+            || !spaced(text, pair)
+        {
+            continue;
+        }
+        let Some(end) = standalone(text, pair[0].start, pair[1].end) else {
+            continue;
+        };
+        let before = text[..pair[0].start].trim_end_matches([' ', '\t']);
+        let kept = match before.chars().last() {
+            None | Some('\n') => before,
+            Some(mark) => {
+                let body = &before[..before.len() - mark.len_utf8()];
+                let marks: &[char] = if mark == ',' {
+                    &[',', ';', ':', '.', '!', '?']
+                } else {
+                    &['.', '!', '?']
+                };
+                body[..cut_start(body, marks)].trim_end_matches([' ', '\t'])
+            }
+        };
+        let rest = text[end..].trim_start_matches([' ', '\t']);
+        let capital = kept.is_empty() || kept.ends_with(['.', '!', '?', '\n']);
+        let rest = if capital {
+            capitalize_first(rest)
+        } else {
+            rest.to_string()
+        };
+        let glued =
+            kept.is_empty() || kept.ends_with('\n') || rest.is_empty() || rest.starts_with('\n');
+        return Some(format!("{kept}{}{rest}", if glued { "" } else { " " }));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -870,6 +1034,53 @@ mod tests {
     }
 
     #[test]
+    fn random_spoken_commands_and_echoes_never_panic() {
+        const PIECES: &[&str] = &[
+            "new",
+            "line",
+            "paragraph",
+            "scratch",
+            "that",
+            "start",
+            "a",
+            "skip",
+            "next",
+            "break",
+            "newline",
+            ".",
+            ",",
+            "?",
+            "!",
+            "\n",
+            "Orchid",
+            "Priya",
+            "Z\u{f6}e",
+            "\u{65e5}\u{672c}",
+            "\u{1f600}",
+            "\u{130}",
+            "\u{df}",
+        ];
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..50_000 {
+            let mut text = String::new();
+            for _ in 0..next() % 14 + 1 {
+                if next() % 3 != 0 {
+                    text.push(' ');
+                }
+                text.push_str(PIECES[(next() % PIECES.len() as u64) as usize]);
+            }
+            let _ = spoken_edits(&text);
+            let _ = echoes_prompt(&text, &entries(&["Orchid", "Priya Patel", "Z\u{f6}e"]));
+        }
+    }
+
+    #[test]
     fn er_is_a_filler_too() {
         assert_eq!(tidy("Er, send it today."), "Send it today.");
     }
@@ -1080,5 +1291,200 @@ mod tests {
         assert!(!echoes_prompt("Node.js", &dotted));
         assert!(!echoes_prompt("Wi-Fi", &dotted));
         assert!(echoes_prompt("Node.js, Wi-Fi", &dotted));
+    }
+
+    #[test]
+    fn a_looped_prompt_entry_is_an_echo() {
+        let list = entries(&["Kubernetes", "Priya Patel", "Orchid"]);
+        assert!(echoes_prompt("Orchid, Orchid, Orchid.", &list));
+        assert!(echoes_prompt(
+            "Priya Patel. Priya Patel. Priya Patel.",
+            &list
+        ));
+        assert!(echoes_prompt(
+            "Kubernetes, Priya Patel, Orchid, Kubernetes.",
+            &list
+        ));
+        assert!(!echoes_prompt("Orchid orchid blossoms", &list));
+        assert!(
+            !echoes_prompt("Priya Priya", &list),
+            "a cut-off entry is not a loop"
+        );
+    }
+
+    #[test]
+    fn one_entry_whose_words_repeat_is_kept() {
+        let list = entries(&["Bora Bora", "Orchid"]);
+        assert!(!echoes_prompt("Bora Bora", &list));
+        let nested = entries(&["Bora", "Bora Bora"]);
+        assert!(
+            !echoes_prompt("Bora Bora.", &nested),
+            "still one whole entry"
+        );
+    }
+
+    #[test]
+    fn entries_in_prompt_order_with_gaps_are_an_echo() {
+        let list = entries(&["Kubernetes", "Priya Patel", "Orchid", "Zorblax"]);
+        assert!(echoes_prompt("Kubernetes, Orchid.", &list));
+        assert!(echoes_prompt("Priya Patel, Zorblax", &list));
+        assert!(!echoes_prompt("Orchid, Kubernetes.", &list), "out of order");
+        assert!(!echoes_prompt(
+            "Kubernetes, Orchid, Kubernetes, Hello.",
+            &list
+        ));
+        assert!(!echoes_prompt("Kubernetes, hello.", &list));
+        assert!(!echoes_prompt("Kubernetes Priya", &list));
+    }
+
+    #[test]
+    fn one_entry_with_a_dangling_comma_is_kept() {
+        let list = entries(&["Kubernetes", "Priya Patel", "Orchid"]);
+        assert!(!echoes_prompt("Kubernetes,", &list));
+        assert!(!echoes_prompt("Priya Patel, ", &list));
+        assert!(echoes_prompt("Kubernetes, Orchid,", &list));
+        assert!(!echoes_prompt(",", &list));
+    }
+
+    fn edited(text: &str) -> String {
+        spoken_edits(text)
+    }
+
+    #[test]
+    fn new_line_and_new_paragraph_become_breaks() {
+        assert_eq!(
+            edited("Hello. New line. How are you?"),
+            "Hello.\nHow are you?"
+        );
+        assert_eq!(
+            edited("Hello. New paragraph. How are you?"),
+            "Hello.\n\nHow are you?"
+        );
+        assert_eq!(
+            edited("Hello, new line, how are you?"),
+            "Hello\nHow are you?"
+        );
+        assert_eq!(
+            edited("Hello, new line, how are you? New paragraph, I am fine."),
+            "Hello\nHow are you?\n\nI am fine."
+        );
+    }
+
+    #[test]
+    fn every_break_phrase_works_in_any_case() {
+        for phrase in [
+            "Newline",
+            "NEW LINE",
+            "Next line",
+            "Line break",
+            "Skip a line",
+        ] {
+            assert_eq!(
+                edited(&format!("One. {phrase}. Two.")),
+                "One.\nTwo.",
+                "{phrase}"
+            );
+        }
+        for phrase in ["New paragraph", "Start a new paragraph"] {
+            assert_eq!(
+                edited(&format!("One. {phrase}. Two.")),
+                "One.\n\nTwo.",
+                "{phrase}"
+            );
+        }
+    }
+
+    #[test]
+    fn breaks_at_the_start_end_and_in_a_row() {
+        assert_eq!(edited("New line. Hello."), "\nHello.");
+        assert_eq!(edited("Hello. New paragraph."), "Hello.\n\n");
+        assert_eq!(edited("Hello. New line"), "Hello.\n");
+        assert_eq!(edited("Hello. New line. New line. Bye."), "Hello.\n\nBye.");
+        assert_eq!(edited("Hello.   New line.   bye."), "Hello.\nBye.");
+    }
+
+    #[test]
+    fn a_break_phrase_inside_a_sentence_is_text() {
+        for text in [
+            "Add a new line of products.",
+            "Press enter for a new line.",
+            "Insert a line break, then save.",
+            "We need a new paragraph about pricing.",
+            "I will skip a line of code.",
+            "The newline character is special.",
+            "Hello new line how are you",
+            "A new, line.",
+        ] {
+            assert_eq!(edited(text), text);
+        }
+    }
+
+    #[test]
+    fn scratch_that_removes_the_sentence_before_it() {
+        assert_eq!(
+            edited("Send it to Bob. Scratch that. Send it to Alice."),
+            "Send it to Alice."
+        );
+        assert_eq!(
+            edited("Hi team. Buy milk. Scratch that. Buy eggs."),
+            "Hi team. Buy eggs."
+        );
+        assert_eq!(edited("Hi team. Buy milk. Scratch that."), "Hi team.");
+        assert_eq!(edited("Is it ready? Scratch that."), "");
+    }
+
+    #[test]
+    fn scratch_that_after_a_comma_removes_only_the_clause() {
+        assert_eq!(
+            edited("Send it to Bob, scratch that, send it to Alice."),
+            "Send it to Alice."
+        );
+        assert_eq!(
+            edited("Dear Bob, I will go, scratch that, I will stay."),
+            "Dear Bob, I will stay."
+        );
+        assert_eq!(
+            edited("First I went out, then I bought milk, scratch that, then I bought eggs."),
+            "First I went out, then I bought eggs."
+        );
+    }
+
+    #[test]
+    fn scratch_that_with_nothing_before_removes_only_itself() {
+        assert_eq!(edited("Scratch that. Hello there."), "Hello there.");
+        assert_eq!(edited("Scratch that"), "");
+        assert_eq!(edited("One.\nScratch that. Two."), "One.\nTwo.");
+    }
+
+    #[test]
+    fn scratch_that_repeats_and_never_crosses_a_break() {
+        assert_eq!(edited("A. B. Scratch that. Scratch that."), "");
+        assert_eq!(edited("A. B. Scratch that. Scratch that. C."), "C.");
+        assert_eq!(
+            edited("Line one. New line. Line two. Scratch that."),
+            "Line one.\n"
+        );
+    }
+
+    #[test]
+    fn scratch_that_inside_a_sentence_is_text() {
+        for text in [
+            "I will scratch that itch.",
+            "Scratch that itch for me.",
+            "Do not scratch that, it bleeds",
+            "Never mind. Hello.",
+            "Scratch, that.",
+        ] {
+            assert_eq!(edited(text), text);
+        }
+    }
+
+    #[test]
+    fn spoken_edits_leave_plain_text_and_the_notes_tidy_alone() {
+        let plain = "Please check the September billing numbers.";
+        assert_eq!(edited(plain), plain);
+        assert_eq!(edited(""), "");
+        let said = "Hello. New line. Scratch that. Bye.";
+        assert_eq!(tidy_for(said, true), said);
     }
 }
