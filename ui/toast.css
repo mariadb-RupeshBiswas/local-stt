@@ -118,3 +118,8 @@ body {
   .toast-start,
   .toast-keep { box-sizing: border-box; border: 1px solid ButtonText; }
 }
+
+/* two buttons share 360 px with the title: tighter spacing keeps "Call ended" whole with wider system fonts */
+.toast.ended { gap: 8px; }
+.toast.ended .toast-start,
+.toast.ended .toast-keep { padding: 0 10px; font-size: 12px; }
