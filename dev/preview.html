@@ -238,6 +238,20 @@
       ["Dictate", function () { dictate("done"); }],
       ["Warn", function () { dictate("warning"); }],
       ["Fail", function () { dictate("error"); }],
+      ["No Sound", function () {
+        run += 1;
+        var mine = run;
+        var started = Date.now();
+        glass.style.opacity = "1";
+        bus.emit("overlay-state", { state: "recording", label: "Recording", startedAtMs: started, model: MODEL });
+        // the app warns after 1.5 s of digital silence, then puts Recording back 2.5 s later
+        setTimeout(function () {
+          if (mine === run) bus.emit("overlay-state", { state: "warning", label: "No sound from the microphone" });
+        }, 1500);
+        setTimeout(function () {
+          if (mine === run) bus.emit("overlay-state", { state: "recording", label: "Recording", startedAtMs: started, model: MODEL });
+        }, 4000);
+      }],
       ["Hands-free", function () {
         run += 1;
         var mine = run;

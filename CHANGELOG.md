@@ -10,7 +10,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Tray menu: Copy Last Dictation and Paste Last Dictation put your newest saved dictation on the
   clipboard or paste it into the focused app. Both are greyed out when History is off or empty, and
-  the menu never shows the words.
+  the menu never shows the words. They do nothing while a dictation is recording or transcribing.
 - A recording whose microphone delivers only digital silence for 1.5 s (muted or dead input) shows
   "No sound from the microphone" once, then the pill goes back to Recording.
 - macOS: Accessibility is watched for the whole session. Taking it away shows the tray problem

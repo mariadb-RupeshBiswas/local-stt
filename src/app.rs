@@ -527,7 +527,13 @@ const MENU_CLOSE_MS: u64 = 300;
 // Off the menu thread: a paste waits for focus and a clipboard write can be busy.
 fn run_last_dictation(app: AppHandle, action: LastAction) {
     std::thread::spawn(move || {
-        let cfg = shared(&app).config();
+        let s = shared(&app);
+        // The pill and the clipboard belong to the dictation under way.
+        if s.dictating.load(Ordering::SeqCst) || s.final_pending.load(Ordering::SeqCst) {
+            diag::log("tray copy or paste skipped: a dictation is under way");
+            return;
+        }
+        let cfg = s.config();
         let Some(entry) = last_dictation(&cfg) else {
             show_overlay(&app, "warning", "No saved dictation", None);
             hide_overlay_after(&app, 3_000);
