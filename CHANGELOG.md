@@ -12,8 +12,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   running, so echo cancellation still works) while the call side keeps recording. The button
   reads **Unmute** and a "Mic muted" tag shows while muted; each new note starts unmuted.
 - "Call ended. Stop note?" prompt: while a note records, the call toast asks once when the call app
-  lets go of the microphone and the call is quiet for 5 seconds, or when both sides are quiet for
-  a minute. **Stop note** stops it, **Keep recording** puts the prompt away; the note never stops
+  lets go of the microphone and the call is quiet for 5 seconds, or ("All quiet. Stop note?") when
+  both sides are quiet for a minute. **Stop note** stops it, **Keep recording** puts the prompt away; the note never stops
   on its own. It follows the Detect calls switch.
 
 ### Fixed

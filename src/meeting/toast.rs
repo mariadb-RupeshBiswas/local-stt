@@ -137,8 +137,7 @@ enum Shown {
     Ended,
 }
 
-/// Watches for calls while the app runs: each new call gets one toast unless a note is already
-/// recording, and a note whose call looks over gets one "Stop note?" prompt.
+/// Watches for calls: one start toast per new call outside a note, one "Stop note?" prompt when a note's call looks over.
 pub fn watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut detector = super::Detector::default();

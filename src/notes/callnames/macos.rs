@@ -339,8 +339,7 @@ fn is_true(value: &Owned) -> bool {
     value.0 == unsafe { kCFBooleanTrue }
 }
 
-// Chromium and Electron build their web tree only when asked. Electron takes AXManualAccessibility; Chrome and the
-// browsers built on it take only AXEnhancedUserInterface, which window managers dislike, so it is undone after the note.
+// Electron builds its web tree on AXManualAccessibility; Chrome needs AXEnhancedUserInterface, undone after the note as window managers dislike it.
 fn wake(app: CFTypeRef, pid: i32) {
     let mut woken = WOKEN.lock().unwrap_or_else(|e| e.into_inner());
     if !woken.first(pid) {
