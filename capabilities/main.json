@@ -33,6 +33,7 @@
     "allow-start-note",
     "allow-request-screen-access",
     "allow-stop-note",
+    "allow-set-note-mic-muted",
     "allow-rename-note",
     "allow-set-note-folder",
     "allow-rename-speaker",

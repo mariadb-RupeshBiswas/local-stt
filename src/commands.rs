@@ -37,7 +37,7 @@ pub async fn get_state(app: AppHandle, state: State<'_, Arc<Shared>>) -> Result<
         "notes": {
             "supported": notes_ok.is_ok(),
             "reason": notes_ok.err(),
-            "active": crate::notes::session::active(&app).map(|(id, started)| json!({ "id": id, "startedMs": started })),
+            "active": crate::notes::session::active(&app).map(|(id, started)| json!({ "id": id, "startedMs": started, "micMuted": crate::notes::session::mic_muted() })),
         },
         // macOS only: whether the shortcut and paste have the rights they need.
         "accessibility": cfg!(target_os = "macos").then(|| hotkey::accessibility_ok(false)),
@@ -698,6 +698,12 @@ pub fn rename_speaker(
         .map_err(|e| format!("Could not rename: {e}"))?;
     let _ = tauri::Emitter::emit_to(&app, app::MAIN, "notes-changed", ());
     Ok(note)
+}
+
+/// Mutes or unmutes the user's microphone inside the running note; the call side keeps recording.
+#[tauri::command]
+pub fn set_note_mic_muted(app: AppHandle, muted: bool) -> Result<(), String> {
+    crate::notes::session::set_mic_muted(&app, muted)
 }
 
 /// Deletes the chosen notes, never the one recording, and returns how many went.
