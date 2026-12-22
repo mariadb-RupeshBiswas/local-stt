@@ -86,11 +86,60 @@
   <h1>What's new</h1>
   <p class="lead">Every release in plain words: what changed and how it helps you. Newest first. <a href="whats-new.xml">Subscribe with the Atom feed</a>.</p>
   <ul class="jump" aria-label="Releases on this page">
+    <li><a href="#v0-17-0">0.17.0</a></li>
     <li><a href="#v0-16-0">0.16.0</a></li>
     <li><a href="#v0-15-0">0.15.0</a></li>
     <li><a href="#v0-14-7">0.14.7</a></li>
     <li><a href="#earlier">Earlier releases</a></li>
   </ul>
+  <article class="release" id="v0-17-0" aria-labelledby="h-0-17-0">
+    <div class="meta">
+      <span class="ver">0.17.0</span>
+      <time id="date-0-17-0" datetime="2026-12-22">22 Dec 2026</time>
+    </div>
+    <h2 id="h-0-17-0">Rewrite text by voice, spoken commands, and your year in words</h2>
+    <p class="lead">Talk to your text as well as typing it: change what you selected by saying how, edit while you dictate, and keep notes and history the way you want them.</p>
+
+    <h3>New</h3>
+    <ul>
+      <li><strong>Edit selection by voice.</strong> Select text in any app, hold the Edit selection shortcut (set it in Settings) and say how to change it: "make it friendlier", "turn this into bullets", "fix the grammar". The summary model you downloaded rewrites it on your computer and pastes it over the selection, so the app's own Undo brings the original back. Your clipboard is put back afterwards unless you copied something new, and Esc stops it at any stage.</li>
+      <li><strong>Spoken commands</strong> (on by default). Say "new line" or "new paragraph" for a break, or "scratch that" to drop the sentence you just said. English output only; notes are never edited.</li>
+      <li><strong>Say "press enter" to send</strong> (off by default). End a message with "press enter" or "send it" and local-stt pastes it and presses Return once.</li>
+      <li><strong>Copy or paste your last dictation</strong> from the tray menu, when History is on.</li>
+      <li><strong>Double-tap to keep listening</strong> (off by default): tap push to talk twice quickly to keep listening without holding.</li>
+      <li><strong>Mute my mic in a note.</strong> Your side goes silent while the call keeps recording. A "Call ended. Stop note?" prompt asks once when the call looks over; it never stops the note by itself.</li>
+      <li><strong>Your 2026 in words.</strong> From 1 December to 31 January, Insights shows the year that is ending: words, active days, best month, longest streak, time saved and a bar for each month.</li>
+      <li><strong>Whisper Large v3 Turbo</strong> (547 MB): a faster version of Large v3, with a small loss in accuracy. It is not made for translation, so keep your spoken language with it.</li>
+      <li><strong>Keep history and notes for as long as you choose</strong>: Forever (default), a year, 90, 30 or 7 days. Plus an option to always use the built-in microphone.</li>
+    </ul>
+    <figure>
+      <img src="site/whats-new/edit-selection.png" width="1440" height="1040" loading="lazy" alt="Settings: the Edit selection shortcut. Select text anywhere, hold it and say how to change it">
+      <figcaption>Rewrite any selected text by saying how.</figcaption>
+    </figure>
+    <figure>
+      <img src="site/whats-new/spoken-commands.png" width="1440" height="1040" loading="lazy" alt="Settings: Spoken commands for new line, new paragraph and scratch that, and Say press enter to send">
+      <figcaption>Edit while you dictate.</figcaption>
+    </figure>
+    <figure>
+      <img src="site/whats-new/note-mute.png" width="1440" height="1040" loading="lazy" alt="A running note with Mute my mic: your side goes silent while the call keeps recording">
+      <figcaption>Mute your side of a note.</figcaption>
+    </figure>
+    <figure>
+      <img src="site/whats-new/year-recap.png" width="1440" height="1040" loading="lazy" alt="Insights: Your 2026 in words, with words, active days, best month, longest streak and a bar for each month">
+      <figcaption>Your year in words, in December and January.</figcaption>
+    </figure>
+
+    <h3>Improved</h3>
+    <ul>
+      <li><strong>Long dictations.</strong> Speech over 30 seconds is cut at its quietest moment and transcribed in pieces, so words across the 30-second mark are no longer dropped.</li>
+      <li><strong>Any keyboard layout.</strong> On a Mac, paste presses the key that types V in your layout (Dvorak, AZERTY and others). On Windows, the paste waits for you to let go of the shortcut.</li>
+      <li><strong>Esc while recording</strong> cancels the dictation without also reaching the app you are in.</li>
+      <li><strong>Restore clipboard</strong> waits 1.5 s for slow apps and keeps formatting.</li>
+      <li><strong>A dead microphone</strong> that records only silence now says so after 1.5 seconds.</li>
+      <li><strong>Safer settings.</strong> Settings are written durably, keep values a newer version added, and the first save after an update keeps a copy of the old file.</li>
+    </ul>
+  </article>
+
   <article class="release" id="v0-16-0" aria-labelledby="h-0-16-0">
     <div class="meta">
       <span class="ver">0.16.0</span>

@@ -771,6 +771,8 @@ mod tests {
             "accessibility_prompted",
             "last_version",
             "user_name",
+            // A key combo like the other shortcuts; null only while it is off.
+            "edit_hotkey",
         ];
         let json: Value = serde_json::from_str(&settings_json(&Config::default())).unwrap();
         for (key, value) in json.as_object().unwrap() {

@@ -19,7 +19,8 @@
   // config field and spoken name per shortcut slot
   var SLOTS = {
     hold: { field: "hotkey", name: "Push to talk" },
-    toggle: { field: "toggle_hotkey", name: "Hands-free" }
+    toggle: { field: "toggle_hotkey", name: "Hands-free" },
+    edit: { field: "edit_hotkey", name: "Edit selection" }
   };
   var HISTORY_SHOWN = 500; // how many dictations the newest list holds; Search reaches the rest
   var WORDS_MAX = 200; // entries in each Words list, as the app keeps them
@@ -180,6 +181,11 @@
     });
   }
 
+  // one empty error per shortcut slot
+  function noHotkeyErrors() {
+    return { hold: "", toggle: "", edit: "" };
+  }
+
   function sameCombo(a, b) {
     return JSON.stringify(comboParts(a, "macos")) === JSON.stringify(comboParts(b, "macos"));
   }
@@ -322,8 +328,8 @@
       inputs: [],
       version: "",
       platform: "macos",
-      display: { hold: "", toggle: "" }, // the app's text for each shortcut
-      displayFor: { hold: "", toggle: "" }, // JSON of the combo each display describes
+      display: { hold: "", toggle: "", edit: "" }, // the app's text for each shortcut
+      displayFor: { hold: "", toggle: "", edit: "" }, // JSON of the combo each display describes
       installed: false,
       tab: "history",
       history: [],
@@ -366,8 +372,8 @@
       shortcutClashes: [], // [{ slot, with, fix }]: shortcuts the system also uses
       clashHidden: false, // the clash banner was put off with Later, for this session
       moving: false,
-      capturingSlot: null, // "hold", "toggle" or null: one capture at a time
-      hotkeyErrors: { hold: "", toggle: "" },
+      capturingSlot: null, // "hold", "toggle", "edit" or null: one capture at a time
+      hotkeyErrors: noHotkeyErrors(),
       installing: false,
       update: null, // { current, latest, available, notesUrl } from the app, or null
       hiddenUpdate: "", // the version whose banner was dismissed (Later) or just skipped
@@ -513,6 +519,8 @@
       S.display.toggle = state.toggleDisplay || "";
       S.displayFor.hold = JSON.stringify(slotCombo("hold"));
       S.displayFor.toggle = JSON.stringify(slotCombo("toggle"));
+      S.display.edit = state.editDisplay || "";
+      S.displayFor.edit = JSON.stringify(slotCombo("edit"));
       S.installed = state.installed === true;
       S.activeModel = typeof state.activeModel === "string" ? state.activeModel : null;
       S.downloading = typeof state.downloading === "string" ? state.downloading : null;
@@ -603,6 +611,8 @@
       S.config = Object.assign({}, S.config, change);
       syncSettings();
       renderHistoryEmptyHint();
+      // the Not for translation tag follows Output language
+      if (change.translate !== undefined) renderModels();
       return Promise.resolve(invoke("set_config", { patch: change })).then(function (saved) {
         if (saved && typeof saved === "object") S.config = saved;
         if (change.autostart !== undefined) S.autostartEnabled = !!S.config.autostart;
@@ -614,6 +624,7 @@
         S.config = before;
         syncSettings();
         renderHistoryEmptyHint();
+        if (change.translate !== undefined) renderModels();
         toast("Couldn't save: " + errText(err));
       });
     }
@@ -1566,6 +1577,10 @@
     function renderNoteView() {
       var note = S.openNote;
       if (!note) return;
+      // a re-render replaces the mute button, so keyboard focus follows it to the new one
+      var active = document.activeElement;
+      var refocusMute = !!(active && active.classList && active.classList.contains("note-mute"));
+      var mute = null;
       clearInterval(noteTimer);
       clear(noteView);
       var recording = S.openStatus === "recording";
@@ -1600,11 +1615,15 @@
       noteView.appendChild(speakersRow(note));
       if (recording) {
         var timer = h("span", { class: "note-timer", text: clock(Date.now() - S.notes.active.startedMs) });
+        var muted = S.notes.active.micMuted === true;
+        mute = h("button", { class: "btn note-mute", type: "button", "aria-pressed": muted ? "true" : "false", text: muted ? "Unmute" : "Mute my mic", onclick: toggleMicMute });
         noteView.appendChild(h("div", { class: "note-live", role: "group", "aria-label": "Recording" },
           h("span", { class: "rec-dot", "aria-hidden": "true" }),
           h("span", { class: "note-rec-label", text: "Recording" }),
           timer,
+          muted ? h("span", { class: "tag tag-orange note-muted", text: "Mic muted" }) : null,
           h("span", { class: "note-live-gap" }),
+          mute,
           h("button", { class: "btn", type: "button", text: "Copy Consent Line", onclick: copyConsent }),
           h("button", { class: "btn btn-danger-solid", type: "button", text: "Stop", onclick: stopNote })
         ));
@@ -1624,6 +1643,17 @@
       noteView.appendChild(card);
       renderTranscript(card);
       noteView._card = card;
+      if (refocusMute && mute) mute.focus();
+    }
+
+    // only your side goes silent; the call keeps recording
+    function toggleMicMute() {
+      var next = !(S.notes.active && S.notes.active.micMuted === true);
+      Promise.resolve(invoke("set_note_mic_muted", { muted: next })).then(function () {
+        if (S.notes.active) S.notes.active.micMuted = next;
+        announce(next ? "Your microphone is muted in the note." : "Your microphone is back on in the note.");
+        renderNoteView();
+      }).catch(function (err) { toast("Couldn't change the mute: " + errText(err)); });
     }
 
     function copyConsent() {
@@ -1702,7 +1732,7 @@
     function onNoteState(p) {
       if (!p || typeof p.id !== "string") return;
       if (p.status === "recording") {
-        S.notes.active = { id: p.id, startedMs: typeof p.startedMs === "number" ? p.startedMs : Date.now() };
+        S.notes.active = { id: p.id, startedMs: typeof p.startedMs === "number" ? p.startedMs : Date.now(), micMuted: p.micMuted === true };
       } else if (S.notes.active && S.notes.active.id === p.id) {
         S.notes.active = null;
       }
@@ -1870,7 +1900,8 @@
       var badges = h("span", { class: "badges" },
         fit.recommended ? h("span", { class: "tag tag-blue", text: "Recommended" }) : null,
         fit.downloaded ? h("span", { class: "tag tag-green", text: "Downloaded" }) : null,
-        disabled ? h("span", { class: "tag tag-grey", text: "Not supported" }) : null
+        disabled ? h("span", { class: "tag tag-grey", text: "Not supported" }) : null,
+        fit.translates === false && !(S.config && S.config.translate === false) ? h("span", { class: "tag tag-grey", text: "Not for translation" }) : null
       );
 
       var detail = null;
@@ -2400,6 +2431,71 @@
       })));
     }
 
+    var KEEP_CHOICES = [
+      { value: "0", label: "Forever" },
+      { value: "365", label: "1 year" },
+      { value: "90", label: "90 days" },
+      { value: "30", label: "30 days" },
+      { value: "7", label: "7 days" }
+    ];
+    var KEEP_KINDS = {
+      history: { field: "history_keep_days", title: "Keep dictation history", one: "dictation", many: "dictations", desc: "Older dictations are deleted when you choose, and each time local-stt starts." },
+      notes: { field: "notes_keep_days", title: "Keep notes", one: "note", many: "notes", desc: "Older finished notes are deleted when you choose, and each time local-stt starts." }
+    };
+
+    function keepLabel(days) {
+      var known = KEEP_CHOICES.find(function (o) { return o.value === String(days); });
+      if (known) return known.label;
+      return days === 1 ? "1 day" : days + " days";
+    }
+
+    function keptDays(info) {
+      var days = cfg()[info.field];
+      return typeof days === "number" && days >= 0 ? days : 0;
+    }
+
+    // a shorter choice deletes at once, so it says how many go before it is saved
+    function chooseKeep(kind, days) {
+      var info = KEEP_KINDS[kind];
+      var was = keptDays(info);
+      var change = {};
+      change[info.field] = days;
+      syncSettings(); // the saved choice stays shown until this one is confirmed
+      var shorter = days > 0 && (was === 0 || days < was);
+      if (!shorter) {
+        patchConfig(change);
+        return;
+      }
+      Promise.resolve(invoke("count_older_than", { kind: kind, days: days })).then(function (n) {
+        if (typeof n !== "number" || !isFinite(n)) throw "no count came back";
+        if (n === 0) {
+          patchConfig(change);
+          return;
+        }
+        askConfirm({
+          title: "Delete " + n.toLocaleString("en-US") + " " + (n === 1 ? info.one : info.many) + "?",
+          body: "Your " + info.many + " older than " + keepLabel(days) + " will be deleted from " + thisDevice() + " now, and each time local-stt starts. It can't be undone.",
+          confirm: "Delete",
+          danger: true,
+          onConfirm: function () { patchConfig(change); }
+        });
+      }).catch(function (err) { toast("Couldn't count " + info.many + ": " + errText(err)); });
+    }
+
+    function keepRow(kind) {
+      var info = KEEP_KINDS[kind];
+      return settingRow(info.title, info.desc, addSync(select({
+        label: info.title,
+        options: function () {
+          var days = keptDays(info);
+          var known = KEEP_CHOICES.some(function (o) { return o.value === String(days); });
+          return known ? KEEP_CHOICES : KEEP_CHOICES.concat([{ value: String(days), label: keepLabel(days) }]);
+        },
+        value: function () { return String(keptDays(info)); },
+        onChange: function (v) { chooseKeep(kind, Number(v)); }
+      })));
+    }
+
     function startAtLoginRow() {
       return settingRow("Start at login", "Opens local-stt when you log in. Turning it on installs local-stt first if needed.", addSync(toggle({
         label: "Start at login",
@@ -2436,7 +2532,7 @@
 
     function startCapture(slot) {
       S.capturingSlot = slot;
-      S.hotkeyErrors = { hold: "", toggle: "" };
+      S.hotkeyErrors = noHotkeyErrors();
       syncSettings();
       announce("Press your shortcut now. Escape cancels.");
       Promise.resolve(invoke("start_hotkey_capture", { slot: slot })).catch(function (err) {
@@ -2453,18 +2549,20 @@
       Promise.resolve(invoke("cancel_hotkey_capture")).catch(function () {});
     }
 
-    // one shortcut field with its own Reset; hands-free also gets Turn off
+    // one shortcut field with its own Reset; hands-free and edit also get Turn off, and edit has no default
     function hotkeyControl(slot) {
       var info = SLOTS[slot];
-      var defaults = slot === "hold" ? DEFAULT_COMBO : DEFAULT_TOGGLE;
+      var defaults = { hold: DEFAULT_COMBO, toggle: DEFAULT_TOGGLE }[slot] || null;
       var field = h("button", { class: "hk", type: "button", "data-slot": slot });
       var reset = h("button", { class: "btn btn-quiet", type: "button", text: "Reset", "aria-label": "Reset " + info.name + " shortcut", onclick: function () {
         var change = {};
         change[info.field] = defaults[S.platform];
         patchConfig(change);
       } });
-      var turnOff = slot === "toggle" ? h("button", { class: "btn btn-quiet", type: "button", text: "Turn Off", "aria-label": "Turn off hands-free", onclick: function () {
-        patchConfig({ toggle_hotkey: null });
+      var turnOff = slot !== "hold" ? h("button", { class: "btn btn-quiet", type: "button", text: "Turn Off", "aria-label": "Turn off " + info.name.toLowerCase(), onclick: function () {
+        var change = {};
+        change[info.field] = null;
+        patchConfig(change);
       } }) : null;
       var error = h("div", { class: "field-error", role: "alert", hidden: true });
       var warn = h("div", { class: "field-warn", hidden: true });
@@ -2501,18 +2599,35 @@
           clear(field);
           if (capturing) field.appendChild(h("span", { class: "hk-prompt" }, h("i", { class: "hk-pulse" }), "Press your shortcut..."));
           else if (parts.length) field.appendChild(keycaps(parts));
-          else field.appendChild(h("span", { class: "hk-prompt", text: slot === "toggle" ? "Off" : "-" }));
+          else field.appendChild(h("span", { class: "hk-prompt", text: slot === "hold" ? "-" : "Off" }));
         }
         error.hidden = S.hotkeyErrors[slot] === "";
         error.textContent = S.hotkeyErrors[slot];
         var clash = capturing ? null : clashFor(slot);
         warn.hidden = !clash;
         warn.textContent = clash ? osName() + " also uses this for " + clash.with + ", so it may not reach local-stt. " + clash.fix : "";
-        reset.hidden = capturing || !S.config || sameCombo(slotCombo(slot), defaults[S.platform]);
+        reset.hidden = capturing || !S.config || !defaults || sameCombo(slotCombo(slot), defaults[S.platform]);
         if (turnOff) turnOff.hidden = capturing || off;
       }
       sync();
       return { el: h("div", { class: "hk-wrap" }, h("div", { class: "hk-line" }, field, reset, turnOff), error, warn), sync: sync };
+    }
+
+    // edit runs the summary model, so without one the row says so and offers the Model tab
+    function editRow() {
+      var key = hotkeyControl("edit");
+      sink.push(key.sync);
+      var needs = h("div", { class: "field-warn edit-needs-model", hidden: true },
+        "Needs a summary model. ",
+        h("button", { class: "linklike", type: "button", text: "Open the Model tab", onclick: function () { showTab("model"); } }));
+      sink.push(function () { needs.hidden = editModelReady(); });
+      needs.hidden = editModelReady();
+      key.el.appendChild(needs);
+      return settingRow("Edit selection", "Select text in any app, hold this and say how to change it, like \"make it friendlier\" or \"turn this into bullets\". The summary model rewrites it on this computer; Undo brings the original back.", key.el);
+    }
+
+    function editModelReady() {
+      return (S.summaryModels || []).some(function (f) { return f.downloaded === true; });
     }
 
     // the right macOS needs for the shortcut and paste, with a way straight to the setting
@@ -3010,6 +3125,12 @@
       var dictation = card([
         pushRow(),
         settingRow("Hands-free", "Press once to start listening, again to stop. Adding the extra key while holding push to talk switches to hands-free.", freeKey.el),
+        editRow(),
+        settingRow("Double-tap to keep listening", "Tap push to talk twice quickly to keep listening without holding. Tap it once more to stop.", addSync(toggle({
+          label: "Double-tap to keep listening",
+          value: function () { return cfg().double_tap_hands_free === true; },
+          onChange: function (v) { patchConfig({ double_tap_hands_free: v }); }
+        }))),
         outputLanguageRow(),
         spokenLanguageRow()
       ]);
@@ -3017,6 +3138,17 @@
       var outputCard = card([
         pasteRow(),
         smartFormatRow(),
+        settingRow("Spoken commands", "Say \"new line\", \"new paragraph\" or \"scratch that\" while you dictate. English output only; notes are never edited.", addSync(toggle({
+          label: "Spoken commands",
+          value: function () { return cfg().spoken_commands !== false; },
+          onChange: function (v) { patchConfig({ spoken_commands: v }); }
+        }))),
+        settingRow("Say \"press enter\" to send", "End with \"press enter\" or \"send it\" to paste and then press Return once. English output only.", addSync(toggle({
+          label: "Say \"press enter\" to send",
+          value: function () { return cfg().press_enter_to_send === true; },
+          disabled: function () { return !cfg().paste; },
+          onChange: function (v) { patchConfig({ press_enter_to_send: v }); }
+        }))),
         settingRow("Restore clipboard", "Put back what you had copied before, after pasting.", addSync(toggle({
           label: "Restore clipboard",
           value: function () { return cfg().restore_clipboard; },
@@ -3027,6 +3159,15 @@
           label: "Microphone", options: micOptions,
           value: function () { return cfg().microphone || ""; },
           onChange: function (v) { patchConfig({ microphone: v === "" ? null : v }); }
+        }))),
+        settingRow("Use the built-in microphone", function () {
+          if (cfg().microphone) return "Applies only when Microphone is System default.";
+          return "Records from this computer's own microphone, not a Bluetooth headset, whose call mode sounds worse.";
+        }, addSync(toggle({
+          label: "Use the built-in microphone",
+          value: function () { return cfg().builtin_microphone === true; },
+          disabled: function () { return !!cfg().microphone; },
+          onChange: function (v) { patchConfig({ builtin_microphone: v }); }
         }))),
         settingRow("Sounds", "A short tone when recording starts and stops.", addSync(toggle({
           label: "Sounds",
@@ -3064,6 +3205,7 @@
         S.platform === "macos" && S.accessibility !== null ? settingRow("Accessibility", accessDescription, addSync(accessControl())) : null,
         S.platform === "macos" && S.fnKeyConflict !== null ? settingRow("Fn key", fnKeyDescription, addSync(fnKeyControl())) : null,
         saveHistoryRow(),
+        keepRow("history"),
         installRow(),
         startAtLoginRow(),
         settingRow("Your name", "Used for greetings. Stays on " + thisDevice() + ".", addSync(nameControl())),
@@ -3131,7 +3273,7 @@
             if (ok === false) toast("Allow local-stt under Screen & System Audio Recording, then start the next note.");
           }).catch(function () {});
         }
-      })))]));
+      }))), keepRow("notes")]));
       settingsPanel.appendChild(h("h3", { class: "group-title", text: "General" }));
       settingsPanel.appendChild(general);
       settingsPanel.appendChild(h("h3", { class: "group-title", text: "Troubleshooting" }));
@@ -3304,6 +3446,45 @@
         h("div", { class: "ins-line", text: line }));
     }
 
+    // one bar per month, January first; a month before Insights began shows as a dashed baseline
+    function yearStrip(months) {
+      var list = Array.isArray(months) && months.length === 12 ? months : [];
+      var peak = 0;
+      list.forEach(function (n) { if (isNum(n) && n > peak) peak = n; });
+      var best = peak > 0 ? list.indexOf(peak) : -1;
+      var bars = h("div", { class: "hours ymonths", role: "img", "aria-label": "Words by month." + (best >= 0 ? " Busiest month: " + MONTH_NAMES[best] + ", " + num(peak) + " words." : " No data yet.") });
+      for (var i = 0; i < 12; i++) {
+        var n = list[i];
+        var bar = h("i", { class: "hour" + (isNum(n) ? "" : " ymonth-none"), title: MONTH_NAMES[i] + ": " + (isNum(n) ? num(n) + " words" : "-") });
+        bar.style.height = (isNum(n) && peak > 0 ? Math.max(2, Math.round(n / peak * 64)) : 2) + "px";
+        bars.appendChild(bar);
+      }
+      var axis = h("div", { class: "hours-axis ymonths-axis", "aria-hidden": "true" });
+      MONTH_NAMES.forEach(function (name) { axis.appendChild(h("span", { text: name.charAt(0) })); });
+      return h("div", {}, bars, axis);
+    }
+
+    function yearCard(y, typingWpm, appsOn) {
+      var mi = monthIndex(y.bestMonth);
+      var best = y.bestDay ? shortDate(y.bestDay).replace(/, \d{4}$/, "") : "-";
+      var streak = isNum(y.longestStreak) ? num(y.longestStreak) + (y.longestStreak === 1 ? " workday" : " workdays") : "-";
+      var cells = [
+        stat(mi < 0 ? "-" : MONTH_NAMES[mi], isNum(y.bestMonthWords) ? "Best month, " + num(y.bestMonthWords) + " words" : "Best month"),
+        stat(best, isNum(y.bestDayWords) ? "Best day, " + num(y.bestDayWords) + " words" : "Best day"),
+        stat(duration(y.minutesSaved), "Time saved")
+      ];
+      if (appsOn) cells.push(stat(typeof y.topApp === "string" && y.topApp ? y.topApp : "-", "Top app, all time"));
+      return h("div", { class: "card ins-card year-card" },
+        h("div", { class: "stats stats-4" },
+          stat(num(y.words), "Words"),
+          stat(num(y.dictations), "Dictations"),
+          stat(num(y.activeDays), "Active days"),
+          stat(streak, "Longest streak")),
+        h("div", { class: "stats " + (appsOn ? "stats-4" : "stats-3") }, cells),
+        yearStrip(y.months),
+        h("div", { class: "ins-line", text: "Time saved is estimated against typing at " + num(typingWpm) + " words a minute" }));
+    }
+
     // GitHub-style squares: one column per week, Monday on top; shade is the day's share of the busiest day
     function calendarCard(days) {
       var list = Array.isArray(days) ? days : [];
@@ -3429,6 +3610,10 @@
       } else {
         var t = v.totals || {};
         var sp = v.speed || {};
+        if (v.year && typeof v.year === "object") {
+          insightsPanel.appendChild(insightsTitle("Your " + (isNum(v.year.year) ? v.year.year : "year") + " in words"));
+          insightsPanel.appendChild(yearCard(v.year, sp.typingWpm, Array.isArray(v.apps)));
+        }
         insightsPanel.appendChild(insightsTitle("Workday streak"));
         insightsPanel.appendChild(streakCard(v));
         insightsPanel.appendChild(insightsTitle("Words"));
@@ -4383,8 +4568,8 @@
     // the app saves a captured shortcut itself, so this only repaints; "Cancelled" is Escape, not a failure
     subscribe("hotkey-captured", function (p) {
       S.capturingSlot = null;
-      var slot = p && p.slot === "toggle" ? "toggle" : "hold";
-      S.hotkeyErrors = { hold: "", toggle: "" };
+      var slot = p && (p.slot === "toggle" || p.slot === "edit") ? p.slot : "hold";
+      S.hotkeyErrors = noHotkeyErrors();
       if (p && p.error && p.error !== "Cancelled") S.hotkeyErrors[slot] = p.error;
       syncSettings();
       if (p && !p.error) reloadState();

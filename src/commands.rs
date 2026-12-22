@@ -37,7 +37,7 @@ pub async fn get_state(app: AppHandle, state: State<'_, Arc<Shared>>) -> Result<
         "notes": {
             "supported": notes_ok.is_ok(),
             "reason": notes_ok.err(),
-            "active": crate::notes::session::active(&app).map(|(id, started)| json!({ "id": id, "startedMs": started })),
+            "active": crate::notes::session::active(&app).map(|(id, started)| json!({ "id": id, "startedMs": started, "micMuted": crate::notes::session::mic_muted() })),
         },
         // macOS only: whether the shortcut and paste have the rights they need.
         "accessibility": cfg!(target_os = "macos").then(|| hotkey::accessibility_ok(false)),
@@ -45,13 +45,15 @@ pub async fn get_state(app: AppHandle, state: State<'_, Arc<Shared>>) -> Result<
         "shortcutClashes": hotkey::shortcut_clashes(&cfg.hotkey, cfg.toggle_hotkey.as_ref()),
         "demo": crate::demo::active(),
         "toggleDisplay": cfg.toggle_hotkey.as_ref().map(hotkey::display),
+        "editDisplay": cfg.edit_hotkey.as_ref().map(hotkey::display),
         "installed": crate::install::is_installed(),
         "update": lock(&state.update).clone(),
         "activeModel": *lock(&state.active_model),
         "downloading": *lock(&state.downloading),
         "summaryModels": crate::summary::evaluate(&state.hardware, &paths::models_dir()),
         "summaryDownloading": *lock(&state.summary_downloading),
-        "summarizing": lock(&state.summarizing).clone(),
+        // An edit holds the same slot, but only a note id means a note is being summarized.
+        "summarizing": lock(&state.summarizing).clone().filter(|id| !crate::editvoice::holds_slot(id)),
         "autostartEnabled": autostart::is_enabled(),
         "livePaused": state.previews_paused.load(std::sync::atomic::Ordering::SeqCst),
     }))
@@ -90,6 +92,7 @@ pub fn merge_patch(current: &Config, patch: &Value) -> Result<Config, String> {
             return Err("Push to talk and hands-free need different shortcuts.".into());
         }
     }
+    crate::config::edit_clash(&next)?;
     if !valid_language(&next.language) {
         return Err(format!("unknown language code: {}", next.language));
     }
@@ -144,6 +147,21 @@ pub async fn set_config(
         }
     }
     let saved = state.update_config(|c| *c = next.clone());
+    let keep_changed = (saved.history_keep_days, saved.notes_keep_days)
+        != (before.history_keep_days, before.notes_keep_days);
+    if keep_changed {
+        // The confirm said "deleted now", so a shorter choice applies without a restart.
+        let gone =
+            tauri::async_runtime::spawn_blocking(|| crate::config::run_retention(app::now_ms()))
+                .await
+                .map_err(|e| e.to_string())?;
+        if gone.0 > 0 {
+            let _ = tauri::Emitter::emit(&app, "history-changed", ());
+        }
+        if gone.1 > 0 {
+            let _ = tauri::Emitter::emit_to(&app, app::MAIN, "notes-changed", ());
+        }
+    }
     if saved.hotkey != before.hotkey {
         if let Some(hook) = lock(&state.hook).as_ref() {
             hook.set_combo(saved.hotkey.clone());
@@ -155,6 +173,11 @@ pub async fn set_config(
             hook.set_toggle(saved.toggle_hotkey.clone());
         }
         app::refresh_tray(&app);
+    }
+    if saved.edit_hotkey != before.edit_hotkey {
+        if let Some(hook) = lock(&state.hook).as_ref() {
+            hook.set_edit(saved.edit_hotkey.clone());
+        }
     }
     if saved.theme != before.theme || saved.show_overlay != before.show_overlay {
         app::overlay_theme_changed(&app);
@@ -173,6 +196,7 @@ pub fn start_hotkey_capture(
     let slot = match slot.as_deref() {
         None | Some("hold") => Slot::Hold,
         Some("toggle") => Slot::Toggle,
+        Some("edit") => Slot::Edit,
         Some(other) => return Err(format!("unknown shortcut slot: {other}")),
     };
     match lock(&state.hook).as_ref() {
@@ -341,6 +365,24 @@ pub async fn get_history(query: Option<String>) -> Result<Vec<history::Entry>, S
             None => history::read_newest_first(&path, HISTORY_LIMIT),
         }
         .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// How many dictations or finished notes a keep-days choice would delete, asked before it is saved.
+#[tauri::command]
+pub async fn count_older_than(kind: String, days: u32) -> Result<usize, String> {
+    let Some(cutoff) = crate::config::retention_cutoff(app::now_ms(), days) else {
+        return Ok(0);
+    };
+    // Every note file is read, so this stays off the main thread.
+    tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
+        "history" => {
+            history::count_older_than(&paths::history_path(), cutoff).map_err(|e| e.to_string())
+        }
+        "notes" => Ok(crate::notes::count_older_than(cutoff)),
+        other => Err(format!("unknown kind: {other}")),
     })
     .await
     .map_err(|e| e.to_string())?
@@ -643,6 +685,16 @@ pub fn request_screen_access() -> bool {
     crate::notes::callnames::ask_screen_access()
 }
 
+/// The ended prompt's Stop note: stops only the note it was shown for, never a newer one.
+#[tauri::command]
+pub fn toast_stop_note(app: AppHandle, id: String) -> Result<(), String> {
+    crate::meeting::toast::hide(&app);
+    match crate::notes::session::active(&app) {
+        Some((running, _)) if running == id => crate::notes::session::stop(&app),
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub fn toast_dismiss(app: AppHandle) {
     crate::meeting::toast::hide(&app);
@@ -698,6 +750,12 @@ pub fn rename_speaker(
         .map_err(|e| format!("Could not rename: {e}"))?;
     let _ = tauri::Emitter::emit_to(&app, app::MAIN, "notes-changed", ());
     Ok(note)
+}
+
+/// Mutes or unmutes the user's microphone inside the running note; the call side keeps recording.
+#[tauri::command]
+pub fn set_note_mic_muted(app: AppHandle, muted: bool) -> Result<(), String> {
+    crate::notes::session::set_mic_muted(&app, muted)
 }
 
 /// Deletes the chosen notes, never the one recording, and returns how many went.
@@ -851,6 +909,23 @@ mod tests {
     fn hands_free_can_be_turned_off() {
         let next = merge_patch(&Config::default(), &json!({ "toggle_hotkey": null })).unwrap();
         assert_eq!(next.toggle_hotkey, None);
+    }
+
+    #[test]
+    fn edit_shortcut_must_differ_from_both_dictation_shortcuts() {
+        let base = Config::default();
+        assert!(merge_patch(&base, &json!({ "edit_hotkey": base.hotkey })).is_err());
+        assert!(merge_patch(&base, &json!({ "edit_hotkey": base.toggle_hotkey })).is_err());
+        let mut own = base.hotkey.clone();
+        own.key = Some("E".into());
+        let next = merge_patch(&base, &json!({ "edit_hotkey": own })).unwrap();
+        assert_eq!(next.edit_hotkey, Some(own.clone()));
+        assert!(
+            merge_patch(&next, &json!({ "toggle_hotkey": own })).is_err(),
+            "hands-free cannot take the edit shortcut either"
+        );
+        let off = merge_patch(&next, &json!({ "edit_hotkey": null })).unwrap();
+        assert_eq!(off.edit_hotkey, None);
     }
 
     #[test]

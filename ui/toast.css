@@ -32,6 +32,9 @@ body {
   background: var(--green);
 }
 
+/* a note is recording while the ended prompt shows */
+.toast.ended .toast-dot { background: var(--red); }
+
 .toast-text {
   flex: 1;
   min-width: 0;
@@ -58,7 +61,8 @@ body {
   box-shadow: inset 0 0 0 1px var(--ov-solid-border);
 }
 
-.toast-start {
+.toast-start,
+.toast-keep {
   flex: none;
   height: 30px;
   padding: 0 14px;
@@ -69,6 +73,14 @@ body {
   background: var(--blue-tint);
   cursor: pointer;
 }
+
+.toast-keep {
+  padding: 0 12px;
+  color: var(--label);
+  background: var(--fill);
+}
+
+.toast.ended .toast-start { padding: 0 12px; }
 
 .toast-close {
   flex: none;
@@ -83,6 +95,7 @@ body {
 }
 
 .toast-start:focus-visible,
+.toast-keep:focus-visible,
 .toast-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -102,5 +115,11 @@ body {
     outline: 1px solid CanvasText;
     outline-offset: -1px;
   }
-  .toast-start { box-sizing: border-box; border: 1px solid ButtonText; }
+  .toast-start,
+  .toast-keep { box-sizing: border-box; border: 1px solid ButtonText; }
 }
+
+/* two buttons share 360 px with the title: tighter spacing keeps "Call ended" whole with wider system fonts */
+.toast.ended { gap: 8px; }
+.toast.ended .toast-start,
+.toast.ended .toast-keep { padding: 0 10px; font-size: 12px; }

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "local-stt"
-version = "0.16.0"
+version = "0.17.0"
 description = "Free offline dictation app for Mac (macOS) and Windows: push-to-talk speech-to-text (voice typing) into any app, plus private meeting notes. Runs Whisper on your laptop: no cloud, no account, no subscription. Open-source Wispr Flow and Superwhisper alternative."
 readme = "README.md"
 license = "MIT"

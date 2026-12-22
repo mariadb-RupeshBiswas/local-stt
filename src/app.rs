@@ -18,8 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
-    AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Listener, Manager, RunEvent, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 pub const OVERLAY: &str = "overlay";
@@ -31,6 +31,8 @@ const LIVE_TAIL_SECS: u32 = 18;
 const LIVE_EVERY_MS: u64 = 800;
 // How often a recording checks which screen has focus, so the pill can follow.
 const FOLLOW_EVERY_MS: u64 = 300;
+// Entries the tray looks back through for the newest dictation that has words.
+const LAST_LOOKBACK: usize = 20;
 
 pub enum Job {
     /// Frees the engine before the process exits; ggml's Metal backend asserts if it is still alive.
@@ -41,6 +43,12 @@ pub enum Job {
         session: u64,
     },
     Load(PathBuf, ModelId),
+    /// An edit-selection instruction: a plain pass, no words list, nothing kept.
+    EditInstruction {
+        pcm: Vec<f32>,
+        opts: Opts,
+        reply: Sender<Result<String, String>>,
+    },
     Transcribe {
         pcm: Vec<f32>,
         opts: Opts,
@@ -82,6 +90,7 @@ pub enum Msg {
 pub enum Slot {
     Hold,
     Toggle,
+    Edit,
 }
 
 pub struct Shared {
@@ -121,6 +130,10 @@ pub struct Shared {
     pub update_notice: AtomicBool,
     /// Screen the pill was last placed on, so it can follow focus while recording.
     pill_screen: Mutex<Option<String>>,
+    /// The microphone has delivered a level above digital silence in this recording.
+    mic_heard: AtomicBool,
+    /// When the microphone finished opening for this recording; 0 while none is open.
+    mic_opened_ms: AtomicU64,
 }
 
 impl Shared {
@@ -133,7 +146,9 @@ impl Shared {
         f(&mut guard);
         // Every writer, the UI included, gets the words lists held to their limits.
         config::clean_word_lists(&mut guard);
-        let _ = config::save(&paths::config_path(), &guard);
+        if let Err(e) = config::save(&paths::config_path(), &guard) {
+            diag::log(&format!("settings save failed: {e}"));
+        }
         guard.clone()
     }
 }
@@ -199,6 +214,8 @@ pub fn run() -> Result<(), String> {
                 "notes recovered after an unfinished run: {recovered}"
             ));
         }
+        // After recovery, so a note cut short is saved before its age is judged.
+        crate::config::run_retention(now_ms());
     });
     let hardware = if crate::demo::active() {
         crate::demo::sample_hardware()
@@ -248,6 +265,8 @@ pub fn run() -> Result<(), String> {
         mic_check: AtomicBool::new(false),
         update_notice: AtomicBool::new(false),
         pill_screen: Mutex::new(None),
+        mic_heard: AtomicBool::new(false),
+        mic_opened_ms: AtomicU64::new(0),
     });
     note_version(&shared, took_over);
 
@@ -270,6 +289,7 @@ pub fn run() -> Result<(), String> {
             crate::commands::get_history,
             crate::commands::clear_history,
             crate::commands::delete_history,
+            crate::commands::count_older_than,
             crate::commands::get_insights,
             crate::commands::reset_insights,
             crate::commands::check_microphone,
@@ -280,8 +300,10 @@ pub fn run() -> Result<(), String> {
             crate::commands::start_note,
             crate::commands::toast_start_note,
             crate::commands::toast_dismiss,
+            crate::commands::toast_stop_note,
             crate::commands::request_screen_access,
             crate::commands::stop_note,
+            crate::commands::set_note_mic_muted,
             crate::commands::rename_note,
             crate::commands::set_note_folder,
             crate::commands::rename_speaker,
@@ -391,6 +413,7 @@ fn tray_menu(
     app: &AppHandle,
     update: Option<&str>,
     note_running: bool,
+    has_last: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", "Open local-stt", true, None::<&str>)?;
     let note = if note_running {
@@ -398,6 +421,21 @@ fn tray_menu(
     } else {
         MenuItem::with_id(app, "note-start", "New Note", true, None::<&str>)?
     };
+    // The labels name no words, so the menu never shows what was dictated.
+    let copy = MenuItem::with_id(
+        app,
+        "copy-last",
+        "Copy Last Dictation",
+        has_last,
+        None::<&str>,
+    )?;
+    let paste = MenuItem::with_id(
+        app,
+        "paste-last",
+        "Paste Last Dictation",
+        has_last,
+        None::<&str>,
+    )?;
     let check = MenuItem::with_id(app, "check", "Check for Updates...", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit local-stt", true, None::<&str>)?;
@@ -408,10 +446,12 @@ fn tray_menu(
             let sep_top = PredefinedMenuItem::separator(app)?;
             Menu::with_items(
                 app,
-                &[&install, &sep_top, &open, &note, &check, &sep, &quit],
+                &[
+                    &install, &sep_top, &open, &note, &copy, &paste, &check, &sep, &quit,
+                ],
             )
         }
-        None => Menu::with_items(app, &[&open, &note, &check, &sep, &quit]),
+        None => Menu::with_items(app, &[&open, &note, &copy, &paste, &check, &sep, &quit]),
     }
 }
 
@@ -423,16 +463,36 @@ pub fn refresh_update_menu(app: &AppHandle) {
         .filter(|u| u.available && u.latest != cfg.skip_update)
         .and_then(|u| u.latest.clone());
     let running = lock(&s.note).is_some();
+    let has_last = last_dictation(&cfg).is_some();
     if let (Some(tray), Ok(menu)) = (
         app.tray_by_id("tray"),
-        tray_menu(app, offer.as_deref(), running),
+        tray_menu(app, offer.as_deref(), running, has_last),
     ) {
         let _ = tray.set_menu(Some(menu));
     }
 }
 
+/// The newest dictation that has words; a failed one is saved empty.
+fn newest_copyable(entries: &[history::Entry]) -> Option<&history::Entry> {
+    entries.iter().find(|e| e.ok && !e.text.is_empty())
+}
+
+/// The newest saved dictation, none when History is off or empty.
+fn last_dictation(cfg: &Config) -> Option<history::Entry> {
+    if !cfg.save_history {
+        return None;
+    }
+    let entries = history::read_newest_first(&paths::history_path(), LAST_LOOKBACK).ok()?;
+    newest_copyable(&entries).cloned()
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let menu = tray_menu(app, None, false)?;
+    let menu = tray_menu(
+        app,
+        None,
+        false,
+        last_dictation(&shared(app).config()).is_some(),
+    )?;
     TrayIconBuilder::with_id("tray")
         .icon_templated(tauri::include_image!("icons/tray.png"))
         .tooltip(tray_tooltip(&shared(app)))
@@ -453,10 +513,88 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "note-stop" => {
                 let _ = crate::notes::session::stop(app);
             }
+            "copy-last" => run_last_dictation(app.clone(), LastAction::Copy),
+            "paste-last" => run_last_dictation(app.clone(), LastAction::Paste),
             _ => {}
         })
         .build(app)?;
+    // The enabled state follows History, which changes from the window, a dictation or Settings.
+    let listener = app.clone();
+    app.listen("history-changed", move |_| {
+        let app = listener.clone();
+        std::thread::spawn(move || refresh_update_menu(&app));
+    });
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LastAction {
+    Copy,
+    Paste,
+    CopyForPaste,
+}
+
+// Waits for the tray menu to close and the previous window to take focus back.
+const MENU_CLOSE_MS: u64 = 300;
+
+// Off the menu thread: a paste waits for focus and a clipboard write can be busy.
+fn run_last_dictation(app: AppHandle, action: LastAction) {
+    std::thread::spawn(move || {
+        let s = shared(&app);
+        // The pill and the clipboard belong to the dictation under way.
+        if s.dictating.load(Ordering::SeqCst) || s.final_pending.load(Ordering::SeqCst) {
+            diag::log("tray copy or paste skipped: a dictation is under way");
+            return;
+        }
+        let cfg = s.config();
+        let Some(entry) = last_dictation(&cfg) else {
+            show_overlay(&app, "warning", "No saved dictation", None);
+            hide_overlay_after(&app, 3_000);
+            return;
+        };
+        // Windows leaves focus on our hidden tray window after the menu, so a paste there would land nowhere.
+        let action = if cfg!(windows) && action == LastAction::Paste {
+            LastAction::CopyForPaste
+        } else {
+            action
+        };
+        match action {
+            LastAction::Copy | LastAction::CopyForPaste => {
+                match clipboard::write_private_retrying(&entry.text) {
+                    Ok(()) => {
+                        diag::log("last dictation copied from the menu");
+                        let (label, ms) = if action == LastAction::CopyForPaste {
+                            ("Copied. Press Ctrl+V to paste", 3_000)
+                        } else {
+                            ("Copied", 700)
+                        };
+                        show_overlay(&app, "done", label, None);
+                        hide_overlay_after(&app, ms);
+                    }
+                    Err(e) => {
+                        diag::log(&format!("clipboard write failed: {e}"));
+                        fail(&app, "Copy failed. Try again", cfg.sounds);
+                    }
+                }
+            }
+            LastAction::Paste => {
+                std::thread::sleep(Duration::from_millis(MENU_CLOSE_MS));
+                // Choosing Paste is a request to paste, whatever the automatic paste setting says.
+                let mut cfg = cfg;
+                cfg.paste = true;
+                match write_and_paste(&cfg, &entry.text, false, false) {
+                    Ok(done) => {
+                        diag::log("last dictation pasted from the menu");
+                        show_paste_result(&app, &cfg, done, false);
+                    }
+                    Err(e) => {
+                        diag::log(&format!("clipboard write failed: {e}"));
+                        fail(&app, "Copy failed. Try again", cfg.sounds);
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn tray_tooltip(shared: &Shared) -> String {
@@ -747,6 +885,23 @@ fn follow_focus(app: &AppHandle) {
 }
 
 pub fn show_overlay(app: &AppHandle, state: &str, label: &str, started_at_ms: Option<u64>) {
+    // The model shows only while it is in use: listening and transcribing.
+    let model = matches!(state, "recording" | "notes" | "transcribing")
+        .then(|| *lock(&shared(app).active_model))
+        .flatten()
+        .map(|id| models::info(id).label);
+    show_pill(app, state, label, started_at_ms, model, true);
+}
+
+/// `show_overlay` with the model line given, and live text only when `live` allows it.
+pub(crate) fn show_pill(
+    app: &AppHandle,
+    state: &str,
+    label: &str,
+    started_at_ms: Option<u64>,
+    model: Option<&str>,
+    live: bool,
+) {
     let s = shared(app);
     let cfg = s.config();
     if !cfg.show_overlay && state != "positioning" {
@@ -762,22 +917,18 @@ pub fn show_overlay(app: &AppHandle, state: &str, label: &str, started_at_ms: Op
         place_overlay(app, &win);
     }
     let _ = app.emit("overlay-theme", theme_payload(&cfg));
-    // The model shows only while it is in use: listening and transcribing.
-    let model = matches!(state, "recording" | "notes" | "transcribing")
-        .then(|| *lock(&s.active_model))
-        .flatten()
-        .map(|id| models::info(id).label);
     let _ = app.emit(
         "overlay-state",
         json!({ "state": state, "label": label, "startedAtMs": started_at_ms, "model": model }),
     );
     let _ = win.show();
-    let live_wanted = cfg.live_transcription
+    let live_wanted = live
+        && cfg.live_transcription
         && matches!(state, "recording" | "transcribing")
         && previews_fit(app);
     if live_wanted {
-        if let Some(live) = app.get_webview_window(LIVE) {
-            let _ = live.show();
+        if let Some(popover) = app.get_webview_window(LIVE) {
+            let _ = popover.show();
         }
     } else {
         hide_live(app);
@@ -904,9 +1055,9 @@ fn start_hotkey(app: &AppHandle) {
     install_hook(app);
     if !allowed {
         set_tray_problem(app, "allow Accessibility in System Settings");
-        watch_accessibility(app.clone());
     }
     if cfg!(target_os = "macos") {
+        watch_accessibility(app.clone(), allowed);
         watch_fn_key(app.clone());
     }
 }
@@ -980,18 +1131,42 @@ fn build_fingerprint() -> String {
     format!("{}-{len}-{secs}", env!("CARGO_PKG_VERSION"))
 }
 
-// Accessibility granted while running takes effect at once: the keyboard hook is rebuilt with full rights.
-fn watch_accessibility(app: AppHandle) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TrustChange {
+    Same,
+    Lost,
+    Gained,
+}
+
+fn trust_change(was: bool, now: bool) -> TrustChange {
+    match (was, now) {
+        (true, false) => TrustChange::Lost,
+        (false, true) => TrustChange::Gained,
+        _ => TrustChange::Same,
+    }
+}
+
+// Watched for the whole session: a grant takes effect at once, and a revoke shows as a problem instead of a dead shortcut.
+fn watch_accessibility(app: AppHandle, mut trusted: bool) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
-        if hotkey::accessibility_ok(false) {
-            diag::log("accessibility: allowed now; keyboard hook restarted");
-            drop(lock(&shared(&app).hook).take());
-            install_hook(&app);
-            refresh_tray(&app);
-            let _ = app.emit("permissions-changed", ());
-            return;
+        let now = hotkey::accessibility_ok(false);
+        match trust_change(trusted, now) {
+            TrustChange::Gained => {
+                diag::log("accessibility: allowed now; keyboard hook restarted");
+                drop(lock(&shared(&app).hook).take());
+                install_hook(&app);
+                refresh_tray(&app);
+                let _ = app.emit("permissions-changed", ());
+            }
+            TrustChange::Lost => {
+                diag::log("accessibility: no longer allowed");
+                set_tray_problem(&app, "allow Accessibility in System Settings");
+                let _ = app.emit("permissions-changed", ());
+            }
+            TrustChange::Same => {}
         }
+        trusted = now;
     });
 }
 
@@ -1003,6 +1178,9 @@ fn install_hook(app: &AppHandle) {
         Ok(hook) => {
             diag::log("keyboard hook started");
             hook.set_toggle(cfg.toggle_hotkey);
+            hook.set_edit(cfg.edit_hotkey);
+            // A hook rebuilt mid-recording must still hold Esc back.
+            hook.set_recording(s.dictating.load(Ordering::SeqCst));
             *lock(&s.hook) = Some(hook);
         }
         Err(e) => {
@@ -1020,6 +1198,15 @@ fn install_hook(app: &AppHandle) {
     });
 }
 
+// The hook holds Esc back from the focused app only while a recorder is open.
+fn set_dictating(app: &AppHandle, on: bool) {
+    let s = shared(app);
+    s.dictating.store(on, Ordering::SeqCst);
+    if let Some(hook) = lock(&s.hook).as_ref() {
+        hook.set_recording(on);
+    };
+}
+
 fn set_tray_problem(app: &AppHandle, problem: &str) {
     if let Some(tray) = app.tray_by_id("tray") {
         let _ = tray.set_tooltip(Some(format!("local-stt: {problem}")));
@@ -1033,25 +1220,30 @@ fn on_captured(app: &AppHandle, combo: hotkey::Combo) {
     }
     let slot = lock(&s.capture_slot).take().unwrap_or(Slot::Hold);
     let cfg = s.config();
-    let other = match slot {
-        Slot::Hold => cfg.toggle_hotkey.clone(),
-        Slot::Toggle => Some(cfg.hotkey.clone()),
+    let set = |c: &mut Config| match slot {
+        Slot::Hold => c.hotkey = combo.clone(),
+        Slot::Toggle => c.toggle_hotkey = Some(combo.clone()),
+        Slot::Edit => c.edit_hotkey = Some(combo.clone()),
     };
-    let checked = hotkey::validate(&combo).and_then(|()| match other {
-        Some(o) if hotkey::same(&o, &combo) => {
-            Err("That shortcut is already used for the other mode.".to_string())
+    let mut candidate = cfg.clone();
+    set(&mut candidate);
+    let checked = hotkey::validate(&combo).and_then(|()| {
+        let hold_is_toggle = candidate
+            .toggle_hotkey
+            .as_ref()
+            .is_some_and(|t| hotkey::same(t, &candidate.hotkey));
+        if hold_is_toggle || config::edit_clash(&candidate).is_err() {
+            return Err("That shortcut is already used for another mode.".to_string());
         }
-        _ => Ok(()),
+        Ok(())
     });
     match checked {
         Ok(()) => {
-            let cfg = s.update_config(|c| match slot {
-                Slot::Hold => c.hotkey = combo.clone(),
-                Slot::Toggle => c.toggle_hotkey = Some(combo.clone()),
-            });
+            let cfg = s.update_config(set);
             if let Some(hook) = lock(&s.hook).as_ref() {
                 hook.set_combo(cfg.hotkey.clone());
                 hook.set_toggle(cfg.toggle_hotkey.clone());
+                hook.set_edit(cfg.edit_hotkey.clone());
             }
             refresh_tray(app);
             emit_captured(app, slot, &cfg, None);
@@ -1064,11 +1256,13 @@ fn emit_captured(app: &AppHandle, slot: Slot, cfg: &Config, error: Option<String
     let combo = match slot {
         Slot::Hold => Some(cfg.hotkey.clone()),
         Slot::Toggle => cfg.toggle_hotkey.clone(),
+        Slot::Edit => cfg.edit_hotkey.clone(),
     };
     let display = combo.as_ref().map(hotkey::display);
     let slot_name = match slot {
         Slot::Hold => "hold",
         Slot::Toggle => "toggle",
+        Slot::Edit => "edit",
     };
     let _ = app.emit(
         "hotkey-captured",
@@ -1085,14 +1279,45 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
         let mut partial_in_flight = false;
         let mut last_partial_ms = 0u64;
         let mut last_follow_ms = 0u64;
+        let mut edit = crate::editvoice::Session::default();
+        // When this recording showed the no-sound warning, and whether the pill went back to Recording.
+        let mut mic_warned_at: Option<u64> = None;
+        let mut mic_warning_cleared = false;
         loop {
             let msg = rx.recv_timeout(Duration::from_millis(200));
             let now = now_ms();
+            if edit.tick(&app, now) {
+                set_dictating(&app, false);
+            }
             if crate::instance::take_show_request(&paths::data_dir()) {
                 show_main(&app);
             }
+            if machine.recording_since().is_none() {
+                mic_warned_at = None;
+                mic_warning_cleared = false;
+            }
             if let (Some(r), Some(since)) = (recorder.as_ref(), machine.recording_since()) {
                 let cfg = shared(&app).config();
+                let s = shared(&app);
+                let opened = s.mic_opened_ms.load(Ordering::Relaxed);
+                let heard = s.mic_heard.load(Ordering::Relaxed);
+                let open_for = now.saturating_sub(opened);
+                if mic_warning_due(open_for, opened != 0, heard, mic_warned_at.is_some()) {
+                    mic_warned_at = Some(now);
+                    diag::log("recording: the microphone has delivered no sound");
+                    show_overlay(&app, "warning", "No sound from the microphone", None);
+                } else if let Some(at) = mic_warned_at.filter(|_| !mic_warning_cleared) {
+                    // The warning pill hides itself after 3 s; the recording goes on, so the pill comes back first.
+                    if now.saturating_sub(at) >= MIC_WARNING_SHOW_MS {
+                        mic_warning_cleared = true;
+                        let label = if machine.is_hands_free() {
+                            "Hands-free"
+                        } else {
+                            "Recording"
+                        };
+                        show_overlay(&app, "recording", label, Some(since));
+                    }
+                }
                 if cfg.show_overlay && now.saturating_sub(last_follow_ms) >= FOLLOW_EVERY_MS {
                     last_follow_ms = now;
                     follow_focus(&app);
@@ -1127,18 +1352,20 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     action => action,
                 };
                 apply(&app, action, &mut recorder, &mut machine, now);
-                shared(&app)
-                    .dictating
-                    .store(recorder.is_some(), Ordering::SeqCst);
+                set_dictating(&app, recorder.is_some());
             }
             if let Some(since) = machine.recording_since() {
                 if now.saturating_sub(since) >= MAX_RECORDING_MS {
                     let action = machine.on(Input::Timeout, now);
                     apply(&app, action, &mut recorder, &mut machine, now);
-                    shared(&app)
-                        .dictating
-                        .store(recorder.is_some(), Ordering::SeqCst);
+                    set_dictating(&app, recorder.is_some());
                 }
+            }
+            // Before the message, so a second press after the window always starts afresh.
+            let action = machine.on(Input::Tick, now);
+            if action != Action::None {
+                apply(&app, action, &mut recorder, &mut machine, now);
+                set_dictating(&app, recorder.is_some());
             }
             match msg {
                 Ok(Msg::Hotkey(HotkeyEvent::Captured(combo))) => on_captured(&app, combo),
@@ -1152,24 +1379,46 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     let cfg = shared(&app).config();
                     emit_captured(&app, slot, &cfg, Some("Cancelled".to_string()));
                 }
+                Ok(Msg::Hotkey(HotkeyEvent::EditPressed)) => {
+                    // A push-to-talk hold that grows into the edit combo hands its microphone over.
+                    let held = if machine.is_recording() && !machine.is_hands_free() {
+                        machine.on(Input::Cancel, now);
+                        recorder.take()
+                    } else {
+                        None
+                    };
+                    let mic_test = shared(&app).mic_check.load(Ordering::SeqCst);
+                    edit.press(&app, held, machine.is_idle() && !mic_test, now);
+                    set_dictating(&app, recorder.is_some() || edit.listening());
+                }
+                Ok(Msg::Hotkey(HotkeyEvent::EditReleased)) => {
+                    edit.release(&app);
+                    set_dictating(&app, recorder.is_some());
+                }
                 Ok(Msg::Hotkey(ev)) => {
                     let input = match ev {
                         HotkeyEvent::Pressed => Input::Pressed,
                         HotkeyEvent::Released => Input::Released,
+                        HotkeyEvent::Interrupted => Input::Interrupted,
                         HotkeyEvent::Toggle => Input::Toggle,
-                        HotkeyEvent::Cancel => Input::Cancel,
-                        HotkeyEvent::Captured(_) => continue,
+                        HotkeyEvent::Cancel => {
+                            edit.cancel(&app);
+                            Input::Cancel
+                        }
+                        HotkeyEvent::Captured(_)
+                        | HotkeyEvent::EditPressed
+                        | HotkeyEvent::EditReleased => continue,
                     };
                     // During the setup microphone test a press would open a second stream on the same device.
                     let starts = matches!(input, Input::Pressed | Input::Toggle);
-                    if starts && shared(&app).mic_check.load(Ordering::SeqCst) {
+                    let busy = shared(&app).mic_check.load(Ordering::SeqCst) || edit.active();
+                    if starts && busy {
                         continue;
                     }
+                    machine.set_tap_latch(shared(&app).config().double_tap_hands_free);
                     let action = machine.on(input, now);
                     apply(&app, action, &mut recorder, &mut machine, now);
-                    shared(&app)
-                        .dictating
-                        .store(recorder.is_some(), Ordering::SeqCst);
+                    set_dictating(&app, recorder.is_some() || edit.listening());
                 }
                 Ok(Msg::Partial { session, text }) => {
                     partial_in_flight = false;
@@ -1218,6 +1467,9 @@ fn apply(
             let level_app = app.clone();
             let last = Mutex::new(Instant::now() - Duration::from_secs(1));
             let on_level = Box::new(move |level: f32| {
+                if heard_sound(level) {
+                    shared(&level_app).mic_heard.store(true, Ordering::Relaxed);
+                }
                 let mut t = lock(&last);
                 if t.elapsed() >= Duration::from_millis(33) {
                     *t = Instant::now();
@@ -1228,15 +1480,23 @@ fn apply(
             let _ = app.emit("live-reset", json!({}));
             // Paired with "recording started", this times a slow microphone (Bluetooth headsets).
             diag::log("recording: opening the microphone");
+            let s = shared(app);
+            s.mic_heard.store(false, Ordering::Relaxed);
+            s.mic_opened_ms.store(0, Ordering::Relaxed);
+            let opened = Instant::now();
             match Recorder::start(cfg.microphone.as_deref(), on_level) {
                 Ok(r) => {
                     *recorder = Some(r);
+                    s.mic_opened_ms.store(now_ms(), Ordering::Relaxed);
                     let label = if machine.is_hands_free() {
                         "Hands-free"
                     } else {
                         "Recording"
                     };
-                    diag::log(&format!("recording started ({label})"));
+                    diag::log(&format!(
+                        "recording started ({label}), microphone opened in {} ms",
+                        opened.elapsed().as_millis()
+                    ));
                     show_overlay(app, "recording", label, Some(now));
                 }
                 Err(e) => {
@@ -1400,7 +1660,7 @@ pub(crate) fn transcribe_opts(cfg: &Config) -> Opts {
     }
 }
 
-fn fail(app: &AppHandle, message: &str, sounds: bool) {
+pub(crate) fn fail(app: &AppHandle, message: &str, sounds: bool) {
     if sounds {
         sound::play(sound::Cue::Error);
     }
@@ -1415,15 +1675,20 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
         .map(model_name)
         .unwrap_or("-")
         .to_string();
+    let spoken = Spoken {
+        edits: cfg.spoken_commands,
+        send: cfg.press_enter_to_send,
+    };
     let result = result.map(|t| {
         finish_transcript(
             &t,
             cfg.smart_format,
             english_output(&cfg),
             &cfg.word_replacements,
+            spoken,
         )
     });
-    let text = match result {
+    let (text, press_enter) = match result {
         Ok(Some(t)) => t,
         Ok(None) => {
             diag::log("transcript held only fillers or punctuation");
@@ -1435,20 +1700,69 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
             return fail(app, &e, cfg.sounds);
         }
     };
+    let done = match write_and_paste(&cfg, &text, salvaged, press_enter) {
+        Ok(done) => done,
+        Err(e) => {
+            diag::log(&format!("clipboard write failed: {e}"));
+            // The words are already transcribed; History is the only place left to keep them.
+            let saved = record(&cfg, &model, &text, duration_ms, true);
+            if saved {
+                let _ = app.emit("history-changed", ());
+            }
+            return fail(app, copy_failed_label(saved), cfg.sounds);
+        }
+    };
+    record(&cfg, &model, &text, duration_ms, true);
+    let _ = app.emit("history-changed", ());
+    // Beside record(), not in it: insights keep counting when history is off.
+    let count_words = cfg.word_insights && english_output(&cfg);
+    let target = lock(&s.target_app).take().filter(|_| cfg.app_insights);
+    crate::insights::record(
+        &crate::localtime::now(),
+        &text,
+        duration_ms,
+        count_words,
+        target.as_deref(),
+    );
+    let _ = app.emit("insights-changed", ());
+    show_paste_result(app, &cfg, done, salvaged);
+}
+
+/// How the paste went after the text reached the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PasteDone {
+    pasted: bool,
+    elevated_target: bool,
+}
+
+// Slow targets (Electron, remote desktop) read the clipboard late; the equality guard keeps a user copy safe.
+const RESTORE_DELAY_MS: u64 = 1500;
+
+// The clipboard saved before a run of quick pastes, so only the last paste of the run restores it.
+static PENDING_RESTORE: Mutex<Option<(u64, clipboard::Saved)>> = Mutex::new(None);
+static RESTORE_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn restore_delay() -> Duration {
+    Duration::from_millis(RESTORE_DELAY_MS)
+}
+
+/// The dictation path after the words are final: clipboard, paste keystroke, restore.
+fn write_and_paste(
+    cfg: &Config,
+    text: &str,
+    salvaged: bool,
+    press_enter: bool,
+) -> Result<PasteDone, String> {
     let previous = if cfg.restore_clipboard {
-        clipboard::read_text()
+        // A restore still waiting holds the user's real clipboard; reading now would save our own last text.
+        lock(&PENDING_RESTORE)
+            .take()
+            .map(|(_, saved)| saved)
+            .or_else(clipboard::read_saved)
     } else {
         None
     };
-    if let Err(e) = clipboard::write_private_retrying(&text) {
-        diag::log(&format!("clipboard write failed: {e}"));
-        // The words are already transcribed; History is the only place left to keep them.
-        let saved = record(&cfg, &model, &text, duration_ms, true);
-        if saved {
-            let _ = app.emit("history-changed", ());
-        }
-        return fail(app, copy_failed_label(saved), cfg.sounds);
-    }
+    clipboard::write_private_retrying(text)?;
     let mut pasted = !cfg.paste;
     let mut elevated_target = false;
     if cfg.paste && !auto_paste_allowed(salvaged) {
@@ -1469,33 +1783,46 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
             }
             (Err(e), _) => format!("copied; paste failed: {e}"),
         });
+        if press_enter && pasted {
+            // The target app reads the clipboard on Cmd+V/Ctrl+V; Return must land after that.
+            std::thread::sleep(Duration::from_millis(120));
+            diag::log(&match output::send_enter() {
+                Ok(()) => "pressed enter".to_string(),
+                Err(e) => format!("enter not pressed: {e}"),
+            });
+        }
     } else {
         diag::log("copied (paste is off)");
     }
     if let Some(prev) = previous.filter(|_| restore_after(cfg.paste, pasted)) {
-        let ours = text.clone();
+        let gen = RESTORE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        *lock(&PENDING_RESTORE) = Some((gen, prev));
+        let ours = text.to_string();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(restore_delay());
+            let mut slot = lock(&PENDING_RESTORE);
+            // A newer paste took this restore over and will put the same clipboard back later.
+            if !slot.as_ref().is_some_and(|(g, _)| *g == gen) {
+                return;
+            }
+            let Some((_, prev)) = slot.take() else {
+                return;
+            };
+            drop(slot);
             // Never overwrite something the user copied in the meantime.
             if clipboard::read_text().as_deref() == Some(ours.as_str()) {
-                let _ = clipboard::write_private(&prev);
+                let _ = clipboard::restore_private(&prev);
             }
         });
     }
-    record(&cfg, &model, &text, duration_ms, true);
-    let _ = app.emit("history-changed", ());
-    // Beside record(), not in it: insights keep counting when history is off.
-    let count_words = cfg.word_insights && english_output(&cfg);
-    let target = lock(&s.target_app).take().filter(|_| cfg.app_insights);
-    crate::insights::record(
-        &crate::localtime::now(),
-        &text,
-        duration_ms,
-        count_words,
-        target.as_deref(),
-    );
-    let _ = app.emit("insights-changed", ());
-    if pasted {
+    Ok(PasteDone {
+        pasted,
+        elevated_target,
+    })
+}
+
+fn show_paste_result(app: &AppHandle, cfg: &Config, done: PasteDone, salvaged: bool) {
+    if done.pasted {
         let label = if cfg.paste { "Pasted" } else { "Copied" };
         show_overlay(app, "done", label, None);
         hide_overlay_after(app, 700);
@@ -1503,31 +1830,48 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
         show_overlay(
             app,
             "warning",
-            unpasted_label(elevated_target, salvaged, cfg!(windows)),
+            unpasted_label(done.elevated_target, salvaged, cfg!(windows)),
             None,
         );
         hide_overlay_after(app, 3_000);
     }
 }
 
-/// Tidied, replaced text to paste; None when there was no speech or the rules left nothing.
+/// Spoken commands a dictation may carry; the words are English, so both need English output.
+#[derive(Clone, Copy, Default)]
+struct Spoken {
+    edits: bool,
+    send: bool,
+}
+
+/// Tidied, replaced text to paste and whether it ended with a send phrase; None when there was no speech or nothing is left.
 fn finish_transcript(
     raw: &str,
     smart_format: bool,
     english: bool,
     rules: &[crate::config::WordReplacement],
-) -> Option<String> {
+    spoken: Spoken,
+) -> Option<(String, bool)> {
     let tidied = if smart_format {
         crate::format::tidy_for(raw, english)
     } else {
         raw.to_string()
     };
+    // The send phrase is read from what was said, never from what a replacement wrote.
+    let sent = crate::format::strip_send_command(&tidied).filter(|_| spoken.send && english);
+    let press_enter = sent.is_some();
+    let kept = sent.unwrap_or(tidied);
+    let edited = if spoken.edits && english {
+        crate::format::spoken_edits(&kept)
+    } else {
+        kept
+    };
     // Gate on what was said; a replacement may turn a word into a symbol or emoji.
-    if !tidied.chars().any(char::is_alphanumeric) {
+    if !edited.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let replaced = crate::format::apply_replacements(&tidied, rules);
-    (!replaced.trim().is_empty()).then_some(replaced)
+    let replaced = crate::format::apply_replacements(&edited, rules);
+    (!replaced.trim().is_empty()).then_some((replaced, press_enter))
 }
 
 /// The text stays on the clipboard whenever no paste happened, or the user would lose it.
@@ -1554,6 +1898,18 @@ fn unpasted_label(elevated_target: bool, salvaged: bool, windows: bool) -> &'sta
     } else {
         "Copied. Allow Accessibility to paste"
     }
+}
+
+const NO_SOUND_MS: u64 = 1_500;
+const MIC_WARNING_SHOW_MS: u64 = 2_500;
+
+/// `level` is the recorder's meter: rms times its gain, capped at 1. Only exact digital zeros mean a dead microphone; a quiet room never reads 0.
+fn heard_sound(level: f32) -> bool {
+    level > 0.0
+}
+
+fn mic_warning_due(open_for_ms: u64, opened: bool, heard: bool, warned: bool) -> bool {
+    opened && !heard && !warned && open_for_ms >= NO_SOUND_MS
 }
 
 /// True when the entry reached the history file.
@@ -1659,6 +2015,9 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
             std::collections::HashMap::new();
         // The user's own voice, learned from dictations; empty until the voice model exists.
         let mut mine = crate::notes::myvoice::load_from(&crate::notes::myvoice::path());
+        // Note segments that failed to decode, counted until the note finishes.
+        let mut segment_failures = 0u32;
+        let mut logged_no_engine = false;
         loop {
             let job = match rx.try_recv() {
                 Ok(job @ (Job::NoteSegment { .. } | Job::NoteFinish { .. })) => {
@@ -1709,6 +2068,13 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                                 .emit("model-done", json!({ "id": id, "ok": false, "error": e }));
                         }
                     }
+                }
+                Job::EditInstruction { pcm, opts, reply } => {
+                    let result = match engine.as_ref() {
+                        Some(e) => e.transcribe(&pcm, &opts),
+                        None => Err("No speech model loaded yet".to_string()),
+                    };
+                    let _ = reply.send(result);
                 }
                 Job::Partial { pcm, opts, session } => {
                     let skip = shared(&app).final_pending.load(Ordering::SeqCst);
@@ -1800,6 +2166,10 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     if !learn {
                         mine = crate::notes::myvoice::Profile::default();
                     }
+                    if engine.is_none() && !logged_no_engine {
+                        logged_no_engine = true;
+                        diag::log("note segment skipped: no speech model loaded");
+                    }
                     if let Some(e) = engine.as_ref() {
                         let samples = pcm.len();
                         // whisper.cpp returns nothing for under a second of audio; quiet padding fixes that.
@@ -1807,7 +2177,19 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                         if padded.len() < 17_600 {
                             padded.resize(17_600, 0.0);
                         }
-                        if let Ok(text) = e.transcribe(&padded, &opts) {
+                        let decoded = e.transcribe(&padded, &opts);
+                        if let Err(err) = &decoded {
+                            // The engine's error text holds no speech, only the cause.
+                            diag::log(&format!("note segment not transcribed: {err}"));
+                            segment_failures += 1;
+                            if segment_notice_due(segment_failures) {
+                                let _ = app.emit(
+                                    "notice",
+                                    json!({ "message": "Some speech could not be transcribed in this note." }),
+                                );
+                            }
+                        }
+                        if let Ok(text) = decoded {
                             let kept = crate::notes::session::add_segment(
                                 &app, &id, speaker, start_ms, samples, &text,
                             );
@@ -1832,6 +2214,8 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     }
                 }
                 Job::NoteFinish { id, ended_ms } => {
+                    segment_failures = 0;
+                    logged_no_engine = false;
                     let lines = voiced.remove(&id).unwrap_or_default();
                     let user = crate::app::shared_of(&app).config().user_name;
                     let heads = crate::notes::callnames::head_count(&id, user.as_deref());
@@ -1843,7 +2227,32 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
     });
 }
 
-/// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is dropped.
+// The note says so once, at the third segment that could not be decoded.
+const SEGMENT_NOTICE_AT: u32 = 3;
+
+fn segment_notice_due(failures: u32) -> bool {
+    failures == SEGMENT_NOTICE_AT
+}
+
+/// What to do with a transcript that may only repeat the words list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Echo {
+    Keep,
+    /// A live preview: not worth a second pass, shown as nothing.
+    Drop,
+    /// The final pass: decode the same audio again without the list.
+    Redecode,
+}
+
+fn echo_action(echoed: bool, preview: bool) -> Echo {
+    match (echoed, preview) {
+        (false, _) => Echo::Keep,
+        (true, true) => Echo::Drop,
+        (true, false) => Echo::Redecode,
+    }
+}
+
+/// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is decoded again without it.
 fn transcribe_with_words(
     engine: &Engine,
     pcm: &[f32],
@@ -1863,14 +2272,14 @@ fn transcribe_with_words(
         (Ok(text), Some(_)) => crate::format::echoes_prompt(text, &entries),
         _ => false,
     };
-    if !echoed {
-        return result;
+    match echo_action(echoed, preview) {
+        Echo::Keep => result,
+        Echo::Drop => Ok(String::new()),
+        Echo::Redecode => {
+            diag::log("transcript only repeated the words list; decoded again without it");
+            engine.transcribe(pcm, opts)
+        }
     }
-    // Previews run every second; only the final pass is worth a log line.
-    if !preview {
-        diag::log("transcript only repeated the words list, dropped");
-    }
-    Ok(String::new())
 }
 
 // Re-checks the pinned checksum once per run, so a damaged or swapped file is never parsed.
@@ -1885,7 +2294,11 @@ fn verify_model(
     let actual =
         download::sha256_file(path).map_err(|e| format!("cannot read the model file: {e}"))?;
     if !actual.eq_ignore_ascii_case(models::info(id).sha256) {
-        return Err("Model file damaged. Re-download it in the Model tab.".into());
+        // Not loaded yet, so Windows can delete it; the Model tab then offers the download again.
+        if let Err(e) = std::fs::remove_file(path) {
+            diag::log(&format!("damaged model file could not be removed: {e}"));
+        }
+        return Err("Model file damaged and removed. Download it again in the Model tab.".into());
     }
     verified.push(id);
     Ok(())
@@ -2072,26 +2485,93 @@ mod tests {
         }
     }
 
+    fn finished(
+        raw: &str,
+        smart: bool,
+        english: bool,
+        rules: &[crate::config::WordReplacement],
+    ) -> Option<String> {
+        finish_transcript(raw, smart, english, rules, Spoken::default()).map(|(t, _)| t)
+    }
+
     #[test]
     fn a_symbol_replacement_dictated_alone_is_delivered() {
         let smiley = [rule("smiley", ":)")];
         assert_eq!(
-            finish_transcript("Smiley.", true, true, &smiley).as_deref(),
+            finished("Smiley.", true, true, &smiley).as_deref(),
             Some(":).")
         );
         assert_eq!(
-            finish_transcript("smiley", false, true, &smiley).as_deref(),
+            finished("smiley", false, true, &smiley).as_deref(),
             Some(":)")
         );
     }
 
     #[test]
     fn no_speech_is_still_rejected_and_an_emptying_rule_too() {
-        assert_eq!(finish_transcript(" . ", true, true, &[]), None);
-        assert_eq!(finish_transcript("um", true, true, &[]), None);
+        assert_eq!(finished(" . ", true, true, &[]), None);
+        assert_eq!(finished("um", true, true, &[]), None);
         let blank = [rule("secret", "")];
-        assert_eq!(finish_transcript("secret", false, true, &blank), None);
-        assert!(finish_transcript("hello there", true, true, &[]).is_some());
+        assert_eq!(finished("secret", false, true, &blank), None);
+        assert!(finished("hello there", true, true, &[]).is_some());
+    }
+
+    const ALL: Spoken = Spoken {
+        edits: true,
+        send: true,
+    };
+
+    #[test]
+    fn spoken_commands_edit_and_a_send_phrase_asks_for_enter() {
+        let run = |raw: &str, spoken| finish_transcript(raw, true, true, &[], spoken);
+        assert_eq!(
+            run("Hello. New line. How are you? Send it.", ALL),
+            Some(("Hello.\nHow are you?".to_string(), true))
+        );
+        assert_eq!(
+            run("Hello. Send it.", Spoken::default()),
+            Some(("Hello. Send it.".to_string(), false))
+        );
+        assert_eq!(
+            run("Hello. New line. Bye.", Spoken::default()),
+            Some(("Hello. New line. Bye.".to_string(), false))
+        );
+        assert_eq!(
+            run("Please send it.", ALL),
+            Some(("Please send it.".to_string(), false))
+        );
+        for raw in [
+            "If you have the file, send it.",
+            "Point one, buy milk. Point two, send it.",
+        ] {
+            let (_, enter) = run(raw, ALL).unwrap();
+            assert!(!enter, "{raw}");
+        }
+    }
+
+    #[test]
+    fn nothing_left_after_spoken_commands_is_no_speech() {
+        let run = |raw: &str| finish_transcript(raw, true, true, &[], ALL);
+        assert_eq!(run("Scratch that."), None);
+        assert_eq!(
+            run("Press enter."),
+            None,
+            "a bare send phrase presses nothing"
+        );
+        assert_eq!(run("Hello. Scratch that. Send it."), None);
+    }
+
+    #[test]
+    fn spoken_commands_need_english_output() {
+        let out = finish_transcript("Hola. New line. Send it.", true, false, &[], ALL);
+        assert_eq!(out, Some(("Hola. New line. Send it.".to_string(), false)));
+    }
+
+    #[test]
+    fn the_send_phrase_is_read_before_replacements() {
+        let rules = [rule("ship", "send it")];
+        let out = finish_transcript("Done. Ship.", true, true, &rules, ALL);
+        assert_eq!(out, Some(("Done. send it.".to_string(), false)));
     }
 
     #[test]
@@ -2101,5 +2581,107 @@ mod tests {
         assert!(unpasted_label(false, true, true).contains("Ctrl+V"));
         assert!(unpasted_label(false, true, false).contains("Cmd+V"));
         assert!(unpasted_label(false, true, true).contains("Mic lost"));
+    }
+
+    fn entry(text: &str, ok: bool) -> history::Entry {
+        history::Entry {
+            id: 1,
+            ts_ms: 1,
+            text: text.to_string(),
+            duration_ms: 1,
+            model: "m".to_string(),
+            ok,
+        }
+    }
+
+    #[test]
+    fn the_newest_copyable_dictation_skips_failed_and_empty_ones() {
+        let entries = [
+            entry("", false),
+            entry("", true),
+            entry("hello", true),
+            entry("old", true),
+        ];
+        assert_eq!(
+            newest_copyable(&entries).map(|e| e.text.as_str()),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn no_copyable_dictation_in_an_empty_or_all_failed_history() {
+        assert!(newest_copyable(&[]).is_none());
+        assert!(newest_copyable(&[entry("", false)]).is_none());
+        assert!(newest_copyable(&[entry("text of a failed row", false)]).is_none());
+    }
+
+    #[test]
+    fn a_pure_echo_is_decoded_again_in_the_final_pass_and_dropped_in_a_preview() {
+        assert_eq!(echo_action(true, false), Echo::Redecode);
+        assert_eq!(echo_action(true, true), Echo::Drop);
+        assert_eq!(echo_action(false, false), Echo::Keep);
+        assert_eq!(echo_action(false, true), Echo::Keep);
+    }
+
+    #[test]
+    fn the_clipboard_comes_back_no_sooner_than_a_second_after_the_paste() {
+        assert!(restore_delay() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn accessibility_changes_are_told_apart() {
+        assert_eq!(trust_change(true, false), TrustChange::Lost);
+        assert_eq!(trust_change(false, true), TrustChange::Gained);
+        assert_eq!(trust_change(true, true), TrustChange::Same);
+        assert_eq!(trust_change(false, false), TrustChange::Same);
+    }
+
+    #[test]
+    fn the_note_notice_comes_once_at_the_third_failure() {
+        assert!(!segment_notice_due(1) && !segment_notice_due(2));
+        assert!(segment_notice_due(3));
+        assert!(!segment_notice_due(4));
+    }
+
+    #[test]
+    fn a_dead_microphone_is_flagged_after_one_and_a_half_seconds_once() {
+        assert!(!mic_warning_due(1_499, true, false, false));
+        assert!(mic_warning_due(1_500, true, false, false));
+        assert!(
+            !mic_warning_due(5_000, true, true, false),
+            "sound was heard"
+        );
+        assert!(!mic_warning_due(5_000, true, false, true), "already warned");
+        assert!(!mic_warning_due(5_000, false, false, false), "not open yet");
+    }
+
+    #[test]
+    fn only_digital_silence_counts_as_no_sound() {
+        assert!(!heard_sound(0.0));
+        assert!(
+            heard_sound(0.0005),
+            "a very quiet room is still a live microphone"
+        );
+        assert!(
+            heard_sound(0.01),
+            "room noise at rms 0.0025 is a live microphone"
+        );
+    }
+
+    #[test]
+    fn a_damaged_model_is_removed_and_an_unreadable_one_is_kept() {
+        let dir = std::env::temp_dir().join(format!("lstt-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let damaged = dir.join("damaged.bin");
+        std::fs::write(&damaged, b"not the pinned model").unwrap();
+        let mut verified = Vec::new();
+        let err = verify_model(&damaged, ModelId::Small, &mut verified).unwrap_err();
+        assert!(err.contains("removed"));
+        assert!(!damaged.exists());
+        assert!(verified.is_empty());
+        let missing = dir.join("missing.bin");
+        let err = verify_model(&missing, ModelId::Small, &mut verified).unwrap_err();
+        assert!(err.contains("cannot read"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

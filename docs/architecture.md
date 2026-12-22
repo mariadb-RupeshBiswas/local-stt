@@ -50,7 +50,7 @@ becomes a paste.**
    lists ("point one ... point two") into a numbered list. Then your **Words list** (Settings) applies:
    "heard -> write" replacements, case-insensitive and whole-word (`format::apply_replacements`).
    Its vocabulary was already given to Whisper as spelling hints (`transcribe_with_words` in
-   `src/app.rs`); a transcript that only repeats the vocabulary is dropped.
+   `src/app.rs`); a transcript that only repeats the vocabulary is transcribed again without it.
 7. The text goes on the **clipboard** (marked private, so clipboard managers skip it), and the app
    sends **Cmd + V** or **Ctrl + V** to paste it.
 8. The text is saved to **history** (if history is on) and the pill shows "Pasted", then hides.
@@ -136,6 +136,9 @@ When a call starts, a small toast offers to take a note. It reads which apps use
 4. The toast (`toast.rs`, `ui/toast.js`) is an unfocusable window at the bottom centre of the
    screen in use. It hides after 20 s unless the pointer rests on it. **Start note** starts a note.
    Only the app name is logged.
+5. While a note records, a pure **Ended** check (`src/meeting/ended.rs`) reads whether a call still
+   holds the microphone and when each side last carried sound, and asks "Stop note?" through the
+   same toast. It never stops a note itself; the user clicks **Stop note** or **Keep recording**.
 
 ## Insights
 

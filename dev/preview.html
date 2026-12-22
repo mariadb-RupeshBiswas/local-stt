@@ -57,6 +57,7 @@
   .pv-window { width: 720px; height: 520px; border-radius: 12px; overflow: hidden; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.25); }
   .pv-windows { display: flex; flex-wrap: wrap; gap: 28px; }
   .pv-cap { margin: 0 0 8px; font-size: 12px; color: var(--label-2); }
+  .pv-toast { width: 360px; height: 60px; margin-bottom: 12px; border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-pop); }
 </style>
 </head>
 <body>
@@ -68,6 +69,7 @@
 <script src="../ui/overlay.js"></script>
 <script src="../ui/live.js"></script>
 <script src="../ui/main.js"></script>
+<script src="../ui/toast.js"></script>
 <script>
 (function () {
   "use strict";
@@ -97,6 +99,7 @@
     ["Overlay over white", "?view=overlays&wall=white"],
     ["Overlay over vivid", "?view=overlays&wall=vivid"],
     ["Live transcript", "?view=live"],
+    ["Call toast", "?view=toast&scheme=both"],
     ["History", "?view=main&tab=history&scheme=both"],
     ["Notes", "?view=main&tab=notes&scheme=both"],
     ["Insights", "?view=main&tab=insights&scheme=both"],
@@ -238,6 +241,20 @@
       ["Dictate", function () { dictate("done"); }],
       ["Warn", function () { dictate("warning"); }],
       ["Fail", function () { dictate("error"); }],
+      ["No Sound", function () {
+        run += 1;
+        var mine = run;
+        var started = Date.now();
+        glass.style.opacity = "1";
+        bus.emit("overlay-state", { state: "recording", label: "Recording", startedAtMs: started, model: MODEL });
+        // the app warns after 1.5 s of digital silence, then puts Recording back 2.5 s later
+        setTimeout(function () {
+          if (mine === run) bus.emit("overlay-state", { state: "warning", label: "No sound from the microphone" });
+        }, 1500);
+        setTimeout(function () {
+          if (mine === run) bus.emit("overlay-state", { state: "recording", label: "Recording", startedAtMs: started, model: MODEL });
+        }, 4000);
+      }],
       ["Hands-free", function () {
         run += 1;
         var mine = run;
@@ -251,6 +268,20 @@
         // the app resends the same start time when the extra key switches a held recording to hands-free
         setTimeout(function () {
           if (mine === run) bus.emit("overlay-state", { state: "recording", label: "Hands-free", startedAtMs: started, model: MODEL });
+        }, 1200);
+      }],
+      // edit selection: Listening with its timer, Rewriting under the summary model, then Rewritten
+      ["Edit Selection", function () {
+        run += 1;
+        var mine = run;
+        glass.style.opacity = "1";
+        bus.emit("overlay-state", { state: "recording", label: "Listening", startedAtMs: Date.now(), model: null });
+        setTimeout(function () {
+          if (mine !== run) return;
+          bus.emit("overlay-state", { state: "transcribing", label: "Rewriting", model: "Granite 4.0 Micro" });
+          setTimeout(function () {
+            if (mine === run) bus.emit("overlay-state", { state: "done", label: "Rewritten" });
+          }, 1200);
         }, 1200);
       }],
       ["Move Pill", function () {
@@ -406,12 +437,16 @@
     var bigGemma = ram >= 16;
     var hold = platform === "windows" ? { modifiers: ["Ctrl", "Alt"], key: null } : { modifiers: ["Fn", "Shift"], key: null };
     var toggle = params.get("toggle") === "off" ? null : params.get("toggle") === "custom" ? { modifiers: ["Ctrl", "Alt"], key: "H" } : { modifiers: hold.modifiers.slice(), key: "Space" };
+    // ?edit=on sets an Edit selection shortcut; it is off by default, like the app
+    var edit = params.get("edit") === "on" ? { modifiers: hold.modifiers.slice(), key: "E" } : null;
     return {
       config: {
         hotkey: hold,
         toggle_hotkey: toggle,
+        edit_hotkey: edit,
+        double_tap_hands_free: params.get("dtap") === "on",
         smart_format: true, live_transcription: true, check_updates: true, skip_update: null, diagnostic_log: true, notes_consent_seen: params.get("consent") === "seen",
-        translate: true, language: "auto", paste: true, restore_clipboard: false,
+        translate: true, language: "auto", paste: true, restore_clipboard: false, spoken_commands: true, press_enter_to_send: false,
         microphone: null, theme: "pill", show_overlay: true, overlay_pos: null, sounds: true,
         save_history: params.get("hist") !== "off", word_insights: true, app_insights: params.get("apps") !== "off", learn_my_voice: true, autostart: false, model: "small",
         setup_done: !onboarding, user_name: params.get("name") || null,
@@ -420,7 +455,8 @@
           : params.get("words") === "1" ? [{ from: "gonna", to: "going to" }, { from: "my email", to: "hi@example.test" }]
           : params.get("words") === "200" ? Array.from({ length: 200 }, function (_, i) { return { from: "heard " + i, to: "write " + i }; }) : [],
         vocabulary: params.get("words") === "1" ? ["Kubernetes", "Priya Shah"] : [],
-        summaries: params.get("summaries") === "on" || params.get("summary") === "granite", echo_cancellation: true, detect_calls: true, speaking_border: false, use_gpu: true
+        summaries: params.get("summaries") === "on" || params.get("summary") === "granite", echo_cancellation: true, detect_calls: true, speaking_border: false, use_gpu: true,
+        builtin_microphone: false, history_keep_days: 0, notes_keep_days: 0
       },
       models: [
         { id: "base", label: "Base", size_mb: 56, supported: true, recommended: false, downloaded: false, reasons: [],
@@ -435,7 +471,12 @@
           sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
           reasons: winReasons
             ? ["Needs 16 GB RAM, this PC has 8 GB", "Needs a GPU this app can use; not yet on Windows"]
-            : ["Needs 16 GB RAM, this Mac has 8 GB", "Free disk space could not be read"] }
+            : ["Needs 16 GB RAM, this Mac has 8 GB", "Free disk space could not be read"] },
+        { id: "large-v3-turbo", label: "Large v3 Turbo", size_mb: 547, supported: false, recommended: false, downloaded: false, translates: false,
+          sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+          reasons: winReasons
+            ? ["Needs 16 GB RAM, this PC has 8 GB", "Needs a GPU this app can use; not yet on Windows"]
+            : ["Needs 16 GB RAM, this Mac has 8 GB"] }
       ],
       hardware: winReasons
         ? { os: "Windows 11", arch: "x86_64", cpu: "Intel Core i5-1135G7", threads: 8, ram_gb: ram, gpu: "Intel Iris Xe Graphics", gpu_accel: params.get("gpu") === "1", free_disk_gb: 212.4, cpu_missing: params.get("oldcpu") === "1" ? ["AVX2", "FMA"] : [] }
@@ -463,6 +504,7 @@
       platform: platform,
       hotkeyDisplay: comboText(hold),
       toggleDisplay: toggle ? comboText(toggle) : null,
+      editDisplay: edit ? comboText(edit) : null,
       installed: params.get("installed") === "1",
       accessibility: platform === "windows" ? null : params.get("access") !== "denied",
       // ?fn=conflict: the Globe key switches keyboard language while the shortcut holds Fn
@@ -527,6 +569,14 @@
         : { month: "2026-10", words: 6240, dictations: 212, activeDays: 11, wpm: 128, minutesSaved: 107, bestDay: "2026-10-08", bestDayWords: 920, wordsLastMonth: 5200 },
       calendar: calendarDays(),
       apps: params.get("apps") === "off" ? null : [{ name: "Slack", words: 6200 }, { name: "Google Chrome", words: 4100 }, { name: "Mail", words: 2300 }, { name: "Visual Studio Code", words: 1400 }, { name: "Notes", words: 400 }],
+      // ?insights=year is a whole year, yearpartial one that began in August
+      year: mode === "year"
+        ? { year: 2026, words: 61200, dictations: 2310, activeDays: 182, bestMonth: "2026-03", bestMonthWords: 7400, bestDay: "2026-03-17", bestDayWords: 1260, longestStreak: 41, minutesSaved: 1290, topApp: params.get("apps") === "off" ? null : params.get("topapp") === "long" ? "Microsoft Visual Studio Code Insiders Edition" : "Slack",
+            months: [3100, 4200, 7400, 5100, 6000, 4800, 2900, 3600, 5900, 6700, 6300, 5200] }
+        : mode === "yearpartial"
+          ? { year: 2026, words: 900, dictations: 12, activeDays: 5, bestMonth: "2026-11", bestMonthWords: 600, bestDay: "2026-11-20", bestDayWords: 300, longestStreak: 1, minutesSaved: 14, topApp: null,
+              months: [null, null, null, null, null, null, null, 100, 0, 200, 600, 0] }
+          : null,
       milestones: [{ words: 1000, reachedOn: "2026-10-02" }, { words: 10000, reachedOn: "2026-10-09" }, { words: 50000, reachedOn: null }, { words: 100000, reachedOn: null }, { words: 250000, reachedOn: null }, { words: 1000000, reachedOn: null }]
     };
   }
@@ -536,6 +586,11 @@
   window.__search = []; // get_history and list_notes calls with their query, kept apart from __calls
   window.__failHistory = !!window.__failHistory; // a check sets these (before load, or later) to see the Couldn't load state
   window.__failNotes = !!window.__failNotes;
+
+  // like config::retention_cutoff: 0 keeps everything
+  function keepCutoff(days) {
+    return days > 0 ? Date.now() - days * 86400000 : 0;
+  }
 
   function mainWindow(schemeName, tab) {
     var data = mockState();
@@ -570,8 +625,18 @@
         }
         var next = Object.assign({}, data.config, a.patch);
         if (next.toggle_hotkey && comboText(next.toggle_hotkey) === comboText(next.hotkey)) throw "Push to talk and hands-free need different shortcuts.";
+        if (next.edit_hotkey && [next.hotkey, next.toggle_hotkey].some(function (c) { return c && comboText(c) === comboText(next.edit_hotkey); })) throw "Edit selection needs its own shortcut.";
         data.config = next;
         if (a.patch.save_history === false) data.history = []; // the app deletes the file when history goes off
+        // like the app: a keep-days change deletes what is older at once
+        if (a.patch.history_keep_days) {
+          data.history = data.history.filter(function (e) { return e.ts_ms >= keepCutoff(a.patch.history_keep_days); });
+          setTimeout(function () { bus.emit("history-changed", null); }, 0);
+        }
+        if (a.patch.notes_keep_days) {
+          data.noteFiles = data.noteFiles.filter(function (n) { return n.status !== "done" || (n.ended_ms || n.started_ms) >= keepCutoff(a.patch.notes_keep_days); });
+          setTimeout(function () { bus.emit("notes-changed", null); }, 0);
+        }
         if (a.patch.autostart !== undefined) {
           data.autostartEnabled = a.patch.autostart;
           if (a.patch.autostart) data.installed = true; // turning it on installs the app first
@@ -579,6 +644,7 @@
         }
         if (a.patch.hotkey) data.hotkeyDisplay = comboText(a.patch.hotkey);
         if (a.patch.toggle_hotkey !== undefined) data.toggleDisplay = a.patch.toggle_hotkey ? comboText(a.patch.toggle_hotkey) : null;
+        if (a.patch.edit_hotkey !== undefined) data.editDisplay = a.patch.edit_hotkey ? comboText(a.patch.edit_hotkey) : null;
         return data.config;
       },
       request_screen_access: function () {
@@ -636,6 +702,13 @@
         return data.history.filter(function (e) { return String(e.text || "").toLowerCase().indexOf(query) !== -1; }).slice(0, 500);
       },
       clear_history: function () { data.history = []; },
+      count_older_than: function (a) {
+        window.__calls.push("count_older_than:" + a.kind + ":" + a.days);
+        if (params.get("count") === "fail") throw "The file could not be read.";
+        var cutoff = keepCutoff(a.days);
+        if (a.kind === "history") return data.history.filter(function (e) { return e.ts_ms < cutoff; }).length;
+        return data.noteFiles.filter(function (n) { return n.status === "done" && (n.ended_ms || n.started_ms) < cutoff; }).length;
+      },
       open_accessibility_settings: function () { window.__calls.push("open_accessibility_settings"); },
       open_keyboard_settings: function () { window.__calls.push("open_keyboard_settings"); },
       // about 1 s of levels, then the verdict; ?mic=silent hears nothing, ?mic=error refuses
@@ -703,6 +776,13 @@
         data.notes.active = { id: id, startedMs: started };
         return id;
       },
+      set_note_mic_muted: function (a) {
+        window.__calls.push("set_note_mic_muted:" + a.muted);
+        var active = data.notes.active;
+        if (!active) throw "No note is recording.";
+        active.micMuted = a.muted === true;
+        bus.emit("note-state", { id: active.id, status: "recording", startedMs: active.startedMs, micMuted: active.micMuted });
+      },
       stop_note: function () {
         window.__calls.push("stop_note");
         var active = data.notes.active;
@@ -762,15 +842,16 @@
         var slot = (a && a.slot) || "hold";
         window.__cfg.push("start_hotkey_capture:" + slot);
         captureTimer = setTimeout(function () {
-          var field = slot === "toggle" ? "toggle_hotkey" : "hotkey";
+          var field = { toggle: "toggle_hotkey", edit: "edit_hotkey" }[slot] || "hotkey";
           if (window.__captureError) {
             var kept = data.config[field];
             bus.emit("hotkey-captured", { slot: slot, combo: kept, display: kept ? comboText(kept) : null, error: window.__captureError });
             return;
           }
-          var combo = slot === "toggle" ? { modifiers: ["Ctrl", "Alt"], key: "H" } : { modifiers: ["Ctrl", "Alt"], key: "Space" };
+          var combo = slot === "toggle" ? { modifiers: ["Ctrl", "Alt"], key: "H" } : slot === "edit" ? { modifiers: ["Ctrl", "Alt"], key: "E" } : { modifiers: ["Ctrl", "Alt"], key: "Space" };
           data.config[field] = combo;
           if (slot === "toggle") data.toggleDisplay = comboText(combo);
+          else if (slot === "edit") data.editDisplay = comboText(combo);
           else data.hotkeyDisplay = comboText(combo);
           bus.emit("hotkey-captured", { slot: slot, combo: combo, display: comboText(combo), error: null });
         }, 2200);
@@ -950,6 +1031,32 @@
     var live = el("div", "pv-panels");
     schemes.forEach(function (s) { live.appendChild(liveDemo(s)); });
     rootEl.appendChild(live);
+  } else if (view === "toast") {
+    // main.css has its own .toast (the in-window notice), so this view swaps it for the call toast's sheet
+    document.querySelector('link[href$="main.css"]').remove();
+    var toastCss = el("link");
+    toastCss.rel = "stylesheet";
+    toastCss.href = "../ui/toast.css";
+    document.head.appendChild(toastCss);
+    rootEl.appendChild(el("h2", "", "Call toast"));
+    var toastPanels = el("div", "pv-panels");
+    schemes.forEach(function (s) {
+      var panel = el("section", "pv-panel");
+      panel.dataset.scheme = s;
+      [
+        ["start", "Call detected", { call: "Zoom" }],
+        ["ended", "Call ended: the call app let go of the microphone", { kind: "ended", reason: "released", call: "Zoom", noteId: "feedfacecafe0001" }],
+        ["quiet", "Call ended: both sides quiet for a minute", { kind: "ended", reason: "quiet", call: null, noteId: "feedfacecafe0001" }]
+      ].forEach(function (c) {
+        panel.appendChild(el("p", "pv-cap", c[1]));
+        var win = el("div", "pv-toast");
+        win.dataset.name = c[0];
+        panel.appendChild(win);
+        window.mountToast(win, makeBus({}).tauri).show(Object.assign({ showMs: 3600000, solid: solid }, c[2]));
+      });
+      toastPanels.appendChild(panel);
+    });
+    rootEl.appendChild(toastPanels);
   } else if (view === "live") {
     rootEl.appendChild(el("h2", "", "Live transcript popover" + (reduce ? " (reduced motion)" : "")));
     var livePanels = el("div", "pv-panels");

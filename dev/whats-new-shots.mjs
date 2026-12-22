@@ -173,6 +173,47 @@ const SHOTS = [
     clip: ".pv-window",
     marks: [{ target: ".note-folders", title: "Folders for your notes", sub: "Pick one to see only its notes", side: "below" }],
   },
+  {
+    id: "edit-selection",
+    alt: "Settings: the Edit selection shortcut. Select text anywhere, hold it and say how to change it",
+    url: "?view=main&tab=settings&scheme=light&edit=on&summary=granite&version=0.17.0",
+    prepare: (page) => centre(page, ".srow:has-text('Edit selection')"),
+    needs: [".srow:has-text('Edit selection')"],
+    clip: ".pv-window",
+    marks: [{ target: ".srow:has-text('Edit selection')", title: "Rewrite any text by voice", sub: "\"Make this friendlier\", on your computer", side: "below" }],
+  },
+  {
+    id: "spoken-commands",
+    alt: "Settings: Spoken commands for new line, new paragraph and scratch that, and Say press enter to send",
+    url: "?view=main&tab=settings&scheme=light&version=0.17.0",
+    prepare: (page) => centre(page, ".srow:has-text('Spoken commands')"),
+    needs: [".srow:has-text('Spoken commands')"],
+    clip: ".pv-window",
+    marks: [{ target: ".srow:has-text('Spoken commands')", title: "Say \"new line\" or \"scratch that\"", sub: "And \"press enter\" to send, if you turn it on", side: "below" }],
+  },
+  {
+    id: "note-mute",
+    alt: "A running note with Mute my mic: your side goes silent while the call keeps recording",
+    url: "?view=main&tab=notes&scheme=light&version=0.17.0",
+    prepare: async (page) => {
+      await page.locator(".history-bar .btn-action", { hasText: "New Note" }).click();
+      await page.waitForTimeout(250);
+      await page.locator("dialog.dlg .btn-action", { hasText: "Continue" }).click();
+      await page.waitForTimeout(500);
+    },
+    needs: [".note-live .note-mute"],
+    clip: ".pv-window",
+    marks: [{ target: ".note-live .note-mute", title: "Mute your side of a note", sub: "The call keeps recording", side: "below" }],
+  },
+  {
+    id: "year-recap",
+    alt: "Insights: Your 2026 in words, with words, active days, best month, longest streak and a bar for each month",
+    url: "?view=main&tab=insights&scheme=light&insights=year&version=0.17.0",
+    prepare: (page) => centre(page, ".year-card"),
+    needs: [".year-card"],
+    clip: ".pv-window",
+    marks: [{ target: ".year-card", title: "Your year in words", sub: "December and January only", side: "below" }],
+  },
 ];
 
 // Draws the focus veil, outlines and label pills on the capture, in the page's own CSS pixels.

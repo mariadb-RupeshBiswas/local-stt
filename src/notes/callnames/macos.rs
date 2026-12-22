@@ -88,6 +88,7 @@ extern "C" {
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
     fn CFDataGetLength(data: CFTypeRef) -> isize;
     static kCFBooleanTrue: CFTypeRef;
+    static kCFBooleanFalse: CFTypeRef;
 }
 
 /// A retained Core Foundation value, released once.
@@ -300,22 +301,81 @@ fn meeting_in_menu(app: CFTypeRef) -> bool {
     false
 }
 
-// Apps whose web accessibility tree was switched on; Chromium and Electron build it only when asked.
-static WOKEN: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+// Apps whose web accessibility tree was switched on, and the ones whose AXEnhancedUserInterface we turned on ourselves.
+struct Woken {
+    pids: Vec<i32>,
+    enhanced: Vec<i32>,
+}
 
+impl Woken {
+    const fn new() -> Self {
+        Woken {
+            pids: Vec::new(),
+            enhanced: Vec::new(),
+        }
+    }
+
+    // True the first time a process is seen in this note.
+    fn first(&mut self, pid: i32) -> bool {
+        if self.pids.contains(&pid) {
+            return false;
+        }
+        self.pids.push(pid);
+        true
+    }
+
+    // Hands back the processes to restore and forgets all, so the next note wakes them again.
+    fn finish(&mut self) -> Vec<i32> {
+        self.pids.clear();
+        std::mem::take(&mut self.enhanced)
+    }
+}
+
+static WOKEN: std::sync::Mutex<Woken> = std::sync::Mutex::new(Woken::new());
+const ENHANCED: &str = "AXEnhancedUserInterface";
+
+fn is_true(value: &Owned) -> bool {
+    // SAFETY: kCFBooleanTrue is a static CFBoolean; only its address is compared.
+    value.0 == unsafe { kCFBooleanTrue }
+}
+
+// Electron builds its web tree on AXManualAccessibility; Chrome needs AXEnhancedUserInterface, undone after the note as window managers dislike it.
 fn wake(app: CFTypeRef, pid: i32) {
     let mut woken = WOKEN.lock().unwrap_or_else(|e| e.into_inner());
-    if woken.contains(&pid) {
+    if !woken.first(pid) {
         return;
     }
-    woken.push(pid);
     let manual = cfstr("AXManualAccessibility");
     // SAFETY: app is a live AX element; kCFBooleanTrue is a static CFBoolean.
     let rc = unsafe { AXUIElementSetAttributeValue(app, manual.0, kCFBooleanTrue) };
-    if rc != AX_OK {
-        let enhanced = cfstr("AXEnhancedUserInterface");
-        // SAFETY: as above; browsers that ignore the Electron switch take this one.
-        unsafe { AXUIElementSetAttributeValue(app, enhanced.0, kCFBooleanTrue) };
+    if rc == AX_OK {
+        return;
+    }
+    let enhanced = cfstr(ENHANCED);
+    // A value the user or another tool already set is theirs to keep.
+    let was_on = attribute(app, ENHANCED).is_some_and(|v| is_true(&v));
+    // SAFETY: as above.
+    let rc = unsafe { AXUIElementSetAttributeValue(app, enhanced.0, kCFBooleanTrue) };
+    if rc == AX_OK && !was_on {
+        woken.enhanced.push(pid);
+    }
+}
+
+/// Turns AXEnhancedUserInterface back off in every app this note switched it on in.
+pub fn release_wakes() {
+    let pids = WOKEN.lock().unwrap_or_else(|e| e.into_inner()).finish();
+    let enhanced = cfstr(ENHANCED);
+    for pid in pids {
+        // SAFETY: creates an owned AX element for a process id; released by Owned. A process that quit just fails the set.
+        let app = Owned(unsafe { AXUIElementCreateApplication(pid) });
+        if app.0.is_null() {
+            continue;
+        }
+        // SAFETY: app is live; a short timeout keeps a busy app from blocking; kCFBooleanFalse is a static CFBoolean.
+        unsafe {
+            AXUIElementSetMessagingTimeout(app.0, 0.5);
+            AXUIElementSetAttributeValue(app.0, enhanced.0, kCFBooleanFalse);
+        }
     }
 }
 
@@ -719,4 +779,29 @@ pub fn window_titles(processes: &[&str]) -> Vec<String> {
         }
     }
     titles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_is_woken_once_per_note_and_again_after_the_note() {
+        let mut w = Woken::new();
+        assert!(w.first(10));
+        assert!(!w.first(10));
+        assert!(w.first(11));
+        assert!(w.finish().is_empty(), "nothing was switched on by us");
+        assert!(w.first(10), "the next note wakes it again");
+    }
+
+    #[test]
+    fn only_the_apps_we_switched_on_are_handed_back_once() {
+        let mut w = Woken::new();
+        w.first(10);
+        w.first(11);
+        w.enhanced.push(11);
+        assert_eq!(w.finish(), vec![11]);
+        assert!(w.finish().is_empty());
+    }
 }

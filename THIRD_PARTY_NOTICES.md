@@ -1166,7 +1166,7 @@ Not redistributed with the wheel. Each model stays under its own licence, shown 
 
 | Model | Licence | Where |
 |---|---|---|
-| Whisper small, medium and large-v3 (q5 GGML files) | MIT (OpenAI; GGML conversion by ggml-org) | https://huggingface.co/ggerganov/whisper.cpp |
+| Whisper small, medium, large-v3 and large-v3-turbo (q5 GGML files) | MIT (OpenAI; GGML conversion by ggml-org) | https://huggingface.co/ggerganov/whisper.cpp |
 | IBM Granite 4.0 Micro (Q4_K_M GGUF) | Apache-2.0 | https://huggingface.co/ibm-granite/granite-4.0-micro-GGUF |
 | Google Gemma 4 E4B instruction-tuned (Q4_0 GGUF) | Apache-2.0 per its model card; Google's Gemma terms are linked there | https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf |
 | 3D-Speaker CAM++ speaker model (ONNX, via sherpa-onnx releases) | Apache-2.0 (3D-Speaker project, ModelScope) | https://github.com/modelscope/3D-Speaker |

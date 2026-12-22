@@ -1,5 +1,6 @@
 //! Call detection: notices when a call app starts using the microphone and offers to take a note.
 
+pub mod ended;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod toast;
