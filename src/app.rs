@@ -1684,6 +1684,10 @@ struct PasteDone {
 // Slow targets (Electron, remote desktop) read the clipboard late; the equality guard keeps a user copy safe.
 const RESTORE_DELAY_MS: u64 = 1500;
 
+// The clipboard saved before a run of quick pastes, so only the last paste of the run restores it.
+static PENDING_RESTORE: Mutex<Option<(u64, clipboard::Saved)>> = Mutex::new(None);
+static RESTORE_GEN: AtomicU64 = AtomicU64::new(0);
+
 fn restore_delay() -> Duration {
     Duration::from_millis(RESTORE_DELAY_MS)
 }
@@ -1696,7 +1700,11 @@ fn write_and_paste(
     press_enter: bool,
 ) -> Result<PasteDone, String> {
     let previous = if cfg.restore_clipboard {
-        clipboard::read_saved()
+        // A restore still waiting holds the user's real clipboard; reading now would save our own last text.
+        lock(&PENDING_RESTORE)
+            .take()
+            .map(|(_, saved)| saved)
+            .or_else(clipboard::read_saved)
     } else {
         None
     };
@@ -1733,9 +1741,20 @@ fn write_and_paste(
         diag::log("copied (paste is off)");
     }
     if let Some(prev) = previous.filter(|_| restore_after(cfg.paste, pasted)) {
+        let gen = RESTORE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        *lock(&PENDING_RESTORE) = Some((gen, prev));
         let ours = text.to_string();
         std::thread::spawn(move || {
             std::thread::sleep(restore_delay());
+            let mut slot = lock(&PENDING_RESTORE);
+            // A newer paste took this restore over and will put the same clipboard back later.
+            if !slot.as_ref().is_some_and(|(g, _)| *g == gen) {
+                return;
+            }
+            let Some((_, prev)) = slot.take() else {
+                return;
+            };
+            drop(slot);
             // Never overwrite something the user copied in the meantime.
             if clipboard::read_text().as_deref() == Some(ours.as_str()) {
                 let _ = clipboard::restore_private(&prev);
