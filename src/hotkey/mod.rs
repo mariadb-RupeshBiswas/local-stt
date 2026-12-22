@@ -51,6 +51,8 @@ pub struct Combo {
 pub enum HotkeyEvent {
     Pressed,
     Released,
+    /// Another key cut into the held push-to-talk combo; ends it like Released but never counts as a tap.
+    Interrupted,
     /// The hands-free combo went down: start listening, or stop if already listening.
     Toggle,
     Cancel,
@@ -250,6 +252,10 @@ impl Core {
         }
         match self.matcher.update(state) {
             Some(HotkeyEvent::Cancel) | None => {}
+            // latched after a release means the combo's modifiers are still down: another key cut in.
+            Some(HotkeyEvent::Released) if self.matcher.latched => {
+                events.push(HotkeyEvent::Interrupted)
+            }
             Some(event) => events.push(event),
         }
         // Esc cancels any recording, including hands-free when no combo is held.
@@ -540,11 +546,26 @@ mod dual_tests {
         assert_eq!(c.feed_all(&st(FS, None, false)), vec![HotkeyEvent::Pressed]);
         assert_eq!(
             c.feed_all(&st(FS, Some("Space"), false)),
-            vec![HotkeyEvent::Toggle, HotkeyEvent::Released]
+            vec![HotkeyEvent::Toggle, HotkeyEvent::Interrupted]
         );
         // Letting go of Space while still holding Fn+Shift must not start a new hold.
         assert!(c.feed_all(&st(FS, None, false)).is_empty());
         assert!(c.feed_all(&st(&[], None, false)).is_empty());
+    }
+
+    #[test]
+    fn a_clean_release_is_released_and_a_cut_in_key_is_interrupted() {
+        let mut c = core();
+        c.feed_all(&st(FS, None, false));
+        assert_eq!(
+            c.feed_all(&st(&[], None, false)),
+            vec![HotkeyEvent::Released]
+        );
+        c.feed_all(&st(FS, None, false));
+        assert_eq!(
+            c.feed_all(&st(FS, Some("Up"), false)),
+            vec![HotkeyEvent::Interrupted]
+        );
     }
 
     #[test]
@@ -556,7 +577,7 @@ mod dual_tests {
         assert_eq!(c.feed_all(&st(FS, None, false)), vec![HotkeyEvent::Pressed]);
         assert_eq!(
             c.feed_all(&st(FS, Some("Space"), false)),
-            vec![HotkeyEvent::Toggle, HotkeyEvent::Released]
+            vec![HotkeyEvent::Toggle, HotkeyEvent::Interrupted]
         );
     }
 
@@ -663,7 +684,7 @@ mod dual_tests {
         c.feed_all(&st(FS, None, false));
         assert_eq!(
             c.feed_all(&st(FS, Some("Space"), false)),
-            vec![HotkeyEvent::Released]
+            vec![HotkeyEvent::Interrupted]
         );
     }
 

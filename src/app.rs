@@ -1336,6 +1336,7 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     let input = match ev {
                         HotkeyEvent::Pressed => Input::Pressed,
                         HotkeyEvent::Released => Input::Released,
+                        HotkeyEvent::Interrupted => Input::Interrupted,
                         HotkeyEvent::Toggle => Input::Toggle,
                         HotkeyEvent::Cancel => Input::Cancel,
                         HotkeyEvent::Captured(_) => continue,

@@ -16,6 +16,8 @@ pub fn keep_after_loss(voiced_ms: u64) -> bool {
 pub enum Input {
     Pressed,
     Released,
+    /// Released because another key cut into the combo: never opens the double-tap window.
+    Interrupted,
     Toggle,
     Cancel,
     Timeout,
@@ -109,6 +111,8 @@ impl Machine {
     }
 
     pub fn on(&mut self, input: Input, now_ms: u64) -> Action {
+        let clean = input != Input::Interrupted;
+        let input = if clean { input } else { Input::Released };
         match (self.phase, input) {
             (Phase::Idle, Input::Pressed) => self.start(now_ms, false),
             (Phase::Idle, Input::Toggle) => self.start(now_ms, true),
@@ -133,7 +137,7 @@ impl Machine {
                 Input::Released,
             ) => {
                 let held_ms = now_ms.saturating_sub(since_ms);
-                if self.tap_latch && held_ms < MIN_HOLD_MS {
+                if self.tap_latch && clean && held_ms < MIN_HOLD_MS {
                     self.phase = Phase::TapWindow {
                         since_ms,
                         until_ms: now_ms + TAP_WINDOW_MS,
@@ -366,6 +370,15 @@ mod tests {
         assert!(s.is_hands_free());
         assert_eq!(s.on(Input::Tick, 5_000), Action::None);
         assert_eq!(s.on(Input::Toggle, 6_000), Action::StopAndTranscribe);
+    }
+
+    #[test]
+    fn a_press_cut_short_by_another_key_never_opens_the_tap_window() {
+        let mut s = latched();
+        s.on(Input::Pressed, 0);
+        assert_eq!(s.on(Input::Interrupted, 120), Action::CancelRecording);
+        assert_eq!(s.on(Input::Pressed, 400), Action::StartRecording);
+        assert!(!s.is_hands_free());
     }
 
     #[test]
