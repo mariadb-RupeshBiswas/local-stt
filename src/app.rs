@@ -524,6 +524,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 enum LastAction {
     Copy,
     Paste,
+    CopyForPaste,
 }
 
 // Waits for the tray menu to close and the previous window to take focus back.
@@ -544,18 +545,31 @@ fn run_last_dictation(app: AppHandle, action: LastAction) {
             hide_overlay_after(&app, 3_000);
             return;
         };
+        // Windows leaves focus on our hidden tray window after the menu, so a paste there would land nowhere.
+        let action = if cfg!(windows) && action == LastAction::Paste {
+            LastAction::CopyForPaste
+        } else {
+            action
+        };
         match action {
-            LastAction::Copy => match clipboard::write_private_retrying(&entry.text) {
-                Ok(()) => {
-                    diag::log("last dictation copied from the menu");
-                    show_overlay(&app, "done", "Copied", None);
-                    hide_overlay_after(&app, 700);
+            LastAction::Copy | LastAction::CopyForPaste => {
+                match clipboard::write_private_retrying(&entry.text) {
+                    Ok(()) => {
+                        diag::log("last dictation copied from the menu");
+                        let (label, ms) = if action == LastAction::CopyForPaste {
+                            ("Copied. Press Ctrl+V to paste", 3_000)
+                        } else {
+                            ("Copied", 700)
+                        };
+                        show_overlay(&app, "done", label, None);
+                        hide_overlay_after(&app, ms);
+                    }
+                    Err(e) => {
+                        diag::log(&format!("clipboard write failed: {e}"));
+                        fail(&app, "Copy failed. Try again", cfg.sounds);
+                    }
                 }
-                Err(e) => {
-                    diag::log(&format!("clipboard write failed: {e}"));
-                    fail(&app, "Copy failed. Try again", cfg.sounds);
-                }
-            },
+            }
             LastAction::Paste => {
                 std::thread::sleep(Duration::from_millis(MENU_CLOSE_MS));
                 // Choosing Paste is a request to paste, whatever the automatic paste setting says.
