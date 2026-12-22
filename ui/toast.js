@@ -1,4 +1,4 @@
-// The "call detected" toast: Start note, or close; it leaves on its own unless the pointer rests on it.
+// The call toast: "call detected" offers Start note; "ended" asks Stop note or Keep recording. It leaves on its own unless the pointer rests on it.
 (function () {
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -17,10 +17,14 @@
     text.append(title, sub);
     var start = el("button", "toast-start", "Start note");
     start.type = "button";
+    var stopNote = el("button", "toast-start toast-stop", "Stop note");
+    stopNote.type = "button";
+    var keep = el("button", "toast-keep", "Keep recording");
+    keep.type = "button";
     var close = el("button", "toast-close", "×");
     close.type = "button";
     close.setAttribute("aria-label", "Dismiss");
-    box.append(el("span", "toast-dot"), text, start, close);
+    box.append(el("span", "toast-dot"), text, start, stopNote, keep, close);
     box.hidden = true;
     root.appendChild(box);
 
@@ -42,7 +46,16 @@
 
     function show(payload) {
       var call = payload && typeof payload.call === "string" ? payload.call : "";
-      title.textContent = call ? call + " call detected" : "Call detected";
+      var ended = !!(payload && payload.kind === "ended");
+      // the call name stays out of the ended prompt: two buttons leave no room for it
+      if (ended) title.textContent = payload.reason === "quiet" ? "All quiet" : "Call ended";
+      else title.textContent = call ? call + " call detected" : "Call detected";
+      sub.textContent = ended ? "Stop note?" : "Take notes on this call?";
+      box.classList.toggle("ended", ended);
+      start.hidden = ended;
+      close.hidden = ended;
+      stopNote.hidden = !ended;
+      keep.hidden = !ended;
       var scheme = payload && payload.theme;
       if (scheme === "light" || scheme === "dark") document.documentElement.setAttribute("data-scheme", scheme);
       else document.documentElement.removeAttribute("data-scheme");
@@ -66,6 +79,13 @@
       stop();
       invoke("toast_start_note").catch(function () {});
     });
+    // never stops on its own: only this click stops the note
+    stopNote.addEventListener("click", function () {
+      stop();
+      invoke("stop_note").catch(function () {});
+      invoke("toast_dismiss").catch(function () {});
+    });
+    keep.addEventListener("click", away);
     close.addEventListener("click", away);
     document.addEventListener("keydown", function (event) { if (event.key === "Escape" && !box.hidden) away(); });
 

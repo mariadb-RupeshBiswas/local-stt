@@ -136,6 +136,9 @@ When a call starts, a small toast offers to take a note. It reads which apps use
 4. The toast (`toast.rs`, `ui/toast.js`) is an unfocusable window at the bottom centre of the
    screen in use. It hides after 20 s unless the pointer rests on it. **Start note** starts a note.
    Only the app name is logged.
+5. While a note records, a pure **Ended** check (`src/meeting/ended.rs`) reads whether a call still
+   holds the microphone and when each side last carried sound, and asks "Stop note?" through the
+   same toast. It never stops a note itself; the user clicks **Stop note** or **Keep recording**.
 
 ## Insights
 
