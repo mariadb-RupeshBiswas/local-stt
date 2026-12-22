@@ -6,6 +6,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-22
+
 ### Added
 
 - Edit selection by voice: select text in any app, hold the new Edit selection shortcut (off
