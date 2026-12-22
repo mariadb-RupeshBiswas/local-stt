@@ -19,6 +19,7 @@ pub mod history;
 pub mod hotkey;
 pub mod hwprobe;
 pub mod insights;
+pub mod learn;
 pub mod install;
 pub mod instance;
 pub mod localtime;
