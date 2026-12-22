@@ -579,8 +579,14 @@
         data.config = next;
         if (a.patch.save_history === false) data.history = []; // the app deletes the file when history goes off
         // like the app: a keep-days change deletes what is older at once
-        if (a.patch.history_keep_days) data.history = data.history.filter(function (e) { return e.ts_ms >= keepCutoff(a.patch.history_keep_days); });
-        if (a.patch.notes_keep_days) data.noteFiles = data.noteFiles.filter(function (n) { return n.status !== "done" || (n.ended_ms || n.started_ms) >= keepCutoff(a.patch.notes_keep_days); });
+        if (a.patch.history_keep_days) {
+          data.history = data.history.filter(function (e) { return e.ts_ms >= keepCutoff(a.patch.history_keep_days); });
+          setTimeout(function () { bus.emit("history-changed", null); }, 0);
+        }
+        if (a.patch.notes_keep_days) {
+          data.noteFiles = data.noteFiles.filter(function (n) { return n.status !== "done" || (n.ended_ms || n.started_ms) >= keepCutoff(a.patch.notes_keep_days); });
+          setTimeout(function () { bus.emit("notes-changed", null); }, 0);
+        }
         if (a.patch.autostart !== undefined) {
           data.autostartEnabled = a.patch.autostart;
           if (a.patch.autostart) data.installed = true; // turning it on installs the app first

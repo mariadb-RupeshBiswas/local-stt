@@ -10,11 +10,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Settings > Output > **Use the built-in microphone** (off by default): with Microphone on System default, records from the computer's own microphone instead of a Bluetooth headset.
 - Settings > General > **Keep dictation history** and Settings > Notes > **Keep notes**: Forever (default), 1 year, 90, 30 or 7 days. A shorter choice counts what it will delete and asks first; older items go at once and each time local-stt starts.
-- The first settings save after a version change keeps the old file as `config.json.bak-<version>` (the three newest kept), so going back to an older version keeps your settings.
+- The first settings save after a version change keeps a copy of the old file as `config.json.bak-<version>` (the three newest kept), to copy back over `config.json` before going back to that version.
 
 ### Changed
 
-- Settings are saved durably (written to a temporary file, flushed, renamed, folder flushed), and keys or values a newer version wrote are kept when an older one saves.
+- Settings are saved durably (written to a temporary file, flushed, renamed, folder flushed), and from this version on, keys or values a newer version wrote are kept when this one saves.
 - A broken settings file no longer replaces a `config.json.bak` that still loads.
 - A clean reinstall also deletes the `config.json.bak-<version>` copies.
 

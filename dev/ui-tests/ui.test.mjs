@@ -2909,6 +2909,12 @@ for (const dark of [false, true]) {
   await page.locator("dialog.dlg .btn-danger-solid").click();
   await page.waitForTimeout(300);
   check("confirm saves the number of days", (await page.evaluate(() => window.__cfg)).includes('set_config:{"history_keep_days":7}') && (await keep.inputValue()) === "7");
+  await page.locator("#tab-history").click();
+  await page.waitForTimeout(300);
+  check("the dictation older than 7 days is gone from History", (await page.locator("#panel-history", { hasText: "Add a line to the changelog" }).count()) === 0
+    && (await page.locator("#panel-history", { hasText: "Draft a short reply" }).count()) === 1);
+  await page.locator("#tab-settings").click();
+  await page.waitForTimeout(150);
   await keep.selectOption("30");
   await page.waitForTimeout(250);
   check("a longer choice saves without asking", (await page.locator("dialog.dlg[open]").count()) === 0 && (await page.evaluate(() => window.__cfg)).includes('set_config:{"history_keep_days":30}'));

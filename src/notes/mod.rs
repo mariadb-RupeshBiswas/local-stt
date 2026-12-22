@@ -1063,4 +1063,44 @@ mod tests {
             ["00000000000000c2", "00000000000000c4", "00000000000000c5"]
         );
     }
+
+    #[test]
+    fn retention_reads_keep_days_from_the_saved_file_and_zero_keeps_all() {
+        let _g = sandbox();
+        std::fs::create_dir_all(dir()).unwrap();
+        let day = crate::config::DAY_MS;
+        let now = 100 * day;
+        let line = |ts: u64| {
+            format!(
+                "{{\"ts_ms\":{ts},\"text\":\"t\",\"duration_ms\":1,\"model\":\"m\",\"ok\":true}}\n"
+            )
+        };
+        let history = crate::paths::history_path();
+        std::fs::write(&history, line(now - 9 * day) + &line(now - day)).unwrap();
+        for (id, ended) in [
+            ("00000000000000d1", now - 9 * day),
+            ("00000000000000d2", now - day),
+        ] {
+            let mut n = header(id, ended - 1);
+            n.ended_ms = Some(ended);
+            n.status = Status::Done;
+            std::fs::write(saved_path(id), serde_json::to_vec(&n).unwrap()).unwrap();
+        }
+        let config = crate::paths::config_path();
+        std::fs::write(&config, r#"{"history_keep_days":0,"notes_keep_days":0}"#).unwrap();
+        assert_eq!(
+            crate::config::run_retention(now),
+            (0, 0),
+            "0 keeps everything"
+        );
+        std::fs::write(&config, r#"{"history_keep_days":7,"notes_keep_days":7}"#).unwrap();
+        assert_eq!(crate::config::run_retention(now), (1, 1));
+        let left = crate::history::read_newest_first(&history, 10).unwrap();
+        assert_eq!(
+            left.iter().map(|e| e.ts_ms).collect::<Vec<_>>(),
+            [now - day]
+        );
+        let notes: Vec<String> = list().into_iter().map(|n| n.id).collect();
+        assert_eq!(notes, ["00000000000000d2"]);
+    }
 }

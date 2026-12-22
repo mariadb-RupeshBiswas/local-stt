@@ -263,7 +263,7 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 - Meeting notes record what your computer plays only between New Note and Stop. Audio is never written to disk; notes are local files readable only by your user account.
 - Insights keep daily counts and your most used words, never sentences; Reset Insights deletes them.
 - History and settings are plain local files readable only by your user account. History can be switched off, cleared, or trimmed to the dictations you pick, at any time.
-- Settings are saved safely: a crash mid-save never leaves a broken file, settings a newer version added are kept when an older one saves, and the first save after an update keeps the old file as `config.json.bak-<version>` (the three newest), so going back to that version keeps your settings.
+- Settings are saved safely: a crash mid-save never leaves a broken file, from this version on, settings a newer version added are kept when this one saves, and the first save after an update keeps a copy of the old file as `config.json.bak-<version>` (the three newest), which you can copy back over `config.json` before going back to that version.
 - Releases are built in GitHub Actions, published with PyPI Trusted Publishing and carry build provenance attestations.
 
 See [SECURITY.md](https://github.com/mariadb-RupeshBiswas/local-stt/blob/main/SECURITY.md) to report a vulnerability privately.
