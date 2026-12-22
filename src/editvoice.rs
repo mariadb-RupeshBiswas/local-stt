@@ -346,13 +346,11 @@ fn rewrite_guarded(
     done.store(true, Ordering::SeqCst);
     *lock(&s.summarizing) = None;
     match result {
-        Ok(raw) => match clean_output(&raw, selection) {
-            Some(text) => Ok(keep_edges(selection, &text)),
-            None => {
-                diag::log("edit selection: model gave no text back");
-                Err("The model gave no text back")
-            }
-        },
+        Ok(Some(text)) => Ok(text),
+        Ok(None) => {
+            diag::log("edit selection: model gave no text back");
+            Err("The model gave no text back")
+        }
         Err(e) if e == "stopped" && timed_out.load(Ordering::SeqCst) => {
             diag::log("edit selection: rewrite timed out");
             Err("Rewrite took too long")
@@ -378,7 +376,11 @@ fn stop_ours(slot: &Mutex<Option<String>>, abort: &dyn Fn()) -> bool {
     ours
 }
 
-fn rewrite(model: SummaryModelId, instruction: &str, selection: &str) -> Result<String, String> {
+fn rewrite(
+    model: SummaryModelId,
+    instruction: &str,
+    selection: &str,
+) -> Result<Option<String>, String> {
     let path = summary::path(&paths::models_dir(), model);
     summary::run::verify_once(model, &path)?;
     if engine::llm_abort_requested() {
@@ -387,18 +389,29 @@ fn rewrite(model: SummaryModelId, instruction: &str, selection: &str) -> Result<
     let info = summary::info(model);
     let llm =
         engine::Llm::load(&path).ok_or_else(|| format!("{} could not be loaded", info.label))?;
-    let prompt = build_prompt(info.format, instruction, selection);
+    rewrite_with(&llm, info.format, instruction, selection)
+}
+
+/// One rewrite with a loaded model: the cleaned reply with the selection's own edges, None when nothing came back.
+pub fn rewrite_with(
+    llm: &engine::Llm,
+    format: Format,
+    instruction: &str,
+    selection: &str,
+) -> Result<Option<String>, String> {
+    let prompt = build_prompt(format, instruction, selection);
     // The model runs on the GPU; more CPU threads only spin and heat the computer.
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4) as u32);
     // An empty grammar leaves the reply free text.
-    llm.generate(
+    let raw = llm.generate(
         &prompt,
         "",
         "root",
         summary::write::N_CTX,
         max_tokens(selection),
         threads,
-    )
+    )?;
+    Ok(clean_output(&raw, selection).map(|text| keep_edges(selection, &text)))
 }
 
 /// Why a selection cannot be edited: (log reason, pill message).

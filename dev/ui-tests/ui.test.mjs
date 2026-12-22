@@ -225,6 +225,29 @@ const calls = (page) => page.evaluate(() => window.__calls.slice());
   await ctx.close();
 }
 
+// ---------- overlay: edit selection labels ----------
+{
+  const { page, ctx, errors } = await open("?view=overlays&scheme=light");
+  const live = page.locator(".pv-live").first();
+  const label = live.locator(".ov-label");
+  const fit = () => live.evaluate((root) => {
+    const lab = root.querySelector(".ov-label");
+    const cap = root.querySelector(".ov-capsule");
+    return { label: lab.textContent, state: root.querySelector(".ov").dataset.state, clipped: lab.scrollWidth > lab.clientWidth, capsuleOverflow: cap.scrollWidth > cap.clientWidth };
+  });
+  await live.getByRole("button", { name: "Edit Selection" }).click();
+  await page.waitForTimeout(400);
+  const listening = await fit();
+  check("edit selection starts as Listening in the recording state and fits", listening.label === "Listening" && listening.state === "recording" && !listening.clipped && !listening.capsuleOverflow, listening);
+  await page.waitForTimeout(1100);
+  const rewriting = await fit();
+  check("Rewriting fits in the transcribing state", rewriting.label === "Rewriting" && rewriting.state === "transcribing" && !rewriting.clipped && !rewriting.capsuleOverflow, rewriting);
+  await page.waitForTimeout(1300);
+  check("edit selection ends as Rewritten", (await label.textContent()) === "Rewritten");
+  check("no page errors (overlay edit selection)", errors.length === 0, errors);
+  await ctx.close();
+}
+
 // ---------- live transcript popover ----------
 for (const dark of [false, true]) {
   const { page, ctx, errors } = await open("?view=live&scheme=" + (dark ? "dark" : "light"), { dark });
@@ -1320,6 +1343,48 @@ for (const how of ["visibilitychange", "pagehide"]) {
   await page.waitForTimeout(2500);
   check("clicking Off captures a new hands-free shortcut", (await keys(free)) === "Control+Option+H" && (await turnOff.isVisible()));
   check("no page errors (shortcuts)", errors.length === 0, errors);
+  await ctx.close();
+}
+// ---------- main: Settings, Edit selection shortcut ----------
+{
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light&h=1200", { tall: true });
+  const edit = page.locator(".hk[data-slot=edit]");
+  const editWrap = page.locator(".hk-wrap", { has: edit });
+  const needs = page.locator(".edit-needs-model");
+  const cfg = () => page.evaluate(() => window.__cfg.slice());
+  const keys = async (loc) => (await loc.locator(".key").allTextContents()).join("+");
+  const turnOff = page.getByRole("button", { name: "Turn off edit selection" });
+  const titles = await page.locator(".srow-title").allTextContents();
+  check("Edit selection row sits right after Hands-free", titles.indexOf("Edit selection") === titles.indexOf("Hands-free") + 1, titles);
+  check("edit shortcut is off by default: Off, no Reset, no Turn off", (await edit.textContent()) === "Off" && (await turnOff.isHidden()) && (await page.getByRole("button", { name: "Reset Edit selection shortcut" }).isHidden()) && (await edit.getAttribute("aria-label")) === "Edit selection shortcut: off. Click to turn on.");
+  check("without a summary model the row says so", (await needs.isVisible()) && (await needs.textContent()) === "Needs a summary model. Open the Model tab");
+  await needs.getByRole("button", { name: "Open the Model tab" }).click();
+  await page.waitForTimeout(200);
+  check("the link opens the Model tab", await page.locator("#panel-model").isVisible());
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await page.waitForTimeout(200);
+  await page.evaluate(() => { window.__cfg.length = 0; });
+  await edit.click();
+  await page.waitForTimeout(150);
+  check("capture asks the app for the edit slot", (await cfg()).slice(-1)[0] === "start_hotkey_capture:edit", await cfg());
+  await page.waitForTimeout(2500);
+  check("a captured edit shortcut shows in its field only", (await keys(edit)) === "Control+Option+E" && (await keys(page.locator(".hk[data-slot=hold]"))) === "fn+Shift" && (await turnOff.isVisible()));
+  await page.evaluate(() => { window.__captureError = "That shortcut is already used for another mode."; });
+  await edit.click();
+  await page.waitForTimeout(2500);
+  check("a capture error shows under the edit field only", (await editWrap.locator(".field-error").textContent()) === "That shortcut is already used for another mode." && (await page.locator(".field-error:visible").count()) === 1);
+  await page.evaluate(() => { window.__captureError = ""; window.__cfg.length = 0; });
+  await turnOff.click();
+  await page.waitForTimeout(300);
+  check("Turn off sends edit_hotkey null", (await cfg()).includes('set_config:{"edit_hotkey":null}') && (await edit.textContent()) === "Off", await cfg());
+  check("no page errors (edit selection)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light&h=1200&summary=granite&edit=on", { tall: true });
+  check("with a summary model on disk the row has no model note", await page.locator(".edit-needs-model").isHidden());
+  check("a set edit shortcut renders its keycaps", (await page.locator(".hk[data-slot=edit] .key").allTextContents()).join("+") === "fn+Shift+E");
+  check("no page errors (edit selection ready)", errors.length === 0, errors);
   await ctx.close();
 }
 {

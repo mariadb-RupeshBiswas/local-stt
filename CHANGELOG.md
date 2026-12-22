@@ -6,6 +6,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Edit selection by voice: select text in any app, hold the new Edit selection shortcut (off
+  until you set it in Settings, next to the dictation shortcuts) and say an instruction such as
+  "make this friendlier" or "turn this into bullets". The downloaded summary model rewrites the
+  selection on your computer and pastes it over it, so the app's Undo brings the original back.
+  The pill shows Listening, then Rewriting. Up to 4,000 characters; without a summary model the
+  setting says so and links to the Model tab. Nothing is saved to History or the log.
+
 ## [0.16.0] - 2026-12-21
 
 ### Added

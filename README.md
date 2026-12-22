@@ -49,6 +49,8 @@ uvx local-stt
 
 **Hands-free:** press **Fn + Shift + Space** (Windows: **Ctrl + Alt + Space**) to start listening, and press it again to stop. Already holding push-to-talk? Add Space to switch to hands-free without stopping. **Esc** cancels either way. A single recording stops and pastes after 5 minutes.
 
+**Edit selection:** select text in any app, hold the Edit selection shortcut (set it in Settings; off until you do) and say how to change it: "make this friendlier", "turn this into bullets", "fix the grammar". The downloaded summary model rewrites it on your computer and pastes it over the selection, so the app's own Undo brings the original back. Up to 4,000 characters; it needs a summary model from the Model tab, and on Windows it stays out of terminals, where Ctrl+C stops the running program. Nothing of it is kept: not in History, not in the log.
+
 Every dictation is kept in a local history you can search and copy from. Click Select to tick the ones you no longer need (one, a whole day, or all of them) and delete them, or switch history off.
 
 **Under the hood:** a Rust app built with Tauri. A keyboard hook spots your shortcut, the microphone is recorded in memory, Whisper (whisper.cpp) turns it into text on your computer, simple rules tidy it, and the app pastes it. The full tour, written for newcomers, is in [docs/architecture.md](https://github.com/mariadb-RupeshBiswas/local-stt/blob/main/docs/architecture.md).
@@ -190,6 +192,7 @@ Open the app from the menu bar or tray icon.
 |---|---|---|
 | Push to talk | Hold to talk, release to paste. Any combo with at least one modifier | Fn + Shift (Mac), Ctrl + Alt (Windows) |
 | Hands-free | Press once to start listening, again to stop; can be turned off | Fn + Shift + Space (Mac), Ctrl + Alt + Space (Windows) |
+| Edit selection | Hold and say how to rewrite the selected text; needs a summary model | Off |
 | Output language | English (translate) or keep the language you spoke; see [Languages](#languages) | English |
 | Spoken language | Auto-detect or a fixed language | Auto-detect |
 | Paste | Paste into the focused app, or only copy to the clipboard | Paste |

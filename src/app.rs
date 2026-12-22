@@ -1117,7 +1117,9 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
         loop {
             let msg = rx.recv_timeout(Duration::from_millis(200));
             let now = now_ms();
-            edit.tick(&app, now);
+            if edit.tick(&app, now) {
+                shared(&app).dictating.store(false, Ordering::SeqCst);
+            }
             if crate::instance::take_show_request(&paths::data_dir()) {
                 show_main(&app);
             }
@@ -1190,7 +1192,8 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     } else {
                         None
                     };
-                    edit.press(&app, held, machine.is_idle(), now);
+                    let mic_test = shared(&app).mic_check.load(Ordering::SeqCst);
+                    edit.press(&app, held, machine.is_idle() && !mic_test, now);
                     shared(&app)
                         .dictating
                         .store(edit.listening(), Ordering::SeqCst);
@@ -1222,7 +1225,7 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     apply(&app, action, &mut recorder, &mut machine, now);
                     shared(&app)
                         .dictating
-                        .store(recorder.is_some(), Ordering::SeqCst);
+                        .store(recorder.is_some() || edit.listening(), Ordering::SeqCst);
                 }
                 Ok(Msg::Partial { session, text }) => {
                     partial_in_flight = false;
