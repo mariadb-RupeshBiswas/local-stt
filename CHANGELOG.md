@@ -15,6 +15,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The pill shows Listening, then Rewriting. Up to 4,000 characters; without a summary model the
   setting says so and links to the Model tab. Nothing is saved to History or the log, and the
   clipboard's text and formatting (HTML) are put back afterwards.
+  Esc stops it at any stage. The clipboard is put back only while it still holds what
+  local-stt put there, and never after a failed read. A rewrite is pasted only if the same app
+  is still in front, otherwise it stays on the clipboard (press Cmd+V / Ctrl+V). A slow app's
+  late copy is waited for. A single line copied with its line break (what VS Code, JetBrains and
+  Sublime copy with no selection) counts as no selection. The Edit shortcut cannot start another
+  shortcut's combo, and its key repeats never reach the app.
 - Settings > Output > **Use the built-in microphone** (off by default): with Microphone on System default, records from the computer's own microphone instead of a Bluetooth headset.
 - Settings > General > **Keep dictation history** and Settings > Notes > **Keep notes**: Forever (default), 1 year, 90, 30 or 7 days. A shorter choice counts what it will delete and asks first; older items go at once and each time local-stt starts.
 - The first settings save after a version change keeps a copy of the old file as `config.json.bak-<version>` (the three newest kept), to copy back over `config.json` before going back to that version.

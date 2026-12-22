@@ -307,6 +307,17 @@ pub fn edit_clash(cfg: &Config) -> Result<(), String> {
     if taken {
         return Err("Edit selection needs its own shortcut.".into());
     }
+    // Edit fires on the way to a longer shortcut that starts with it; a hold that grows into edit is the supported way round.
+    let toggle = cfg.toggle_hotkey.as_ref();
+    let starts_other = crate::hotkey::leads_into(edit, &cfg.hotkey)
+        || toggle.is_some_and(|t| {
+            crate::hotkey::leads_into(edit, t) || crate::hotkey::leads_into(t, edit)
+        });
+    if starts_other {
+        return Err(
+            "Edit selection must not start with, or be the start of, another shortcut.".into(),
+        );
+    }
     Ok(())
 }
 
@@ -812,6 +823,45 @@ mod tests {
         let json = serde_json::json!({ "edit_hotkey": toggle });
         std::fs::write(&p, json.to_string()).unwrap();
         assert_eq!(load(&p).edit_hotkey, None, "same as hands-free");
+    }
+    #[test]
+    fn an_edit_shortcut_that_starts_another_one_is_refused() {
+        use crate::hotkey::{Combo, Modifier::*};
+        let combo = |m: &[crate::hotkey::Modifier], k: Option<&str>| Combo {
+            modifiers: m.to_vec(),
+            key: k.map(String::from),
+        };
+        let mut cfg = Config {
+            hotkey: combo(&[Ctrl, Alt], None),
+            toggle_hotkey: Some(combo(&[Fn, Shift], Some("Space"))),
+            ..Config::default()
+        };
+        cfg.edit_hotkey = Some(combo(&[Fn, Shift], None));
+        assert!(edit_clash(&cfg).is_err(), "fires on the way to hands-free");
+        cfg.edit_hotkey = Some(combo(&[Ctrl], None));
+        assert!(
+            edit_clash(&cfg).is_err(),
+            "single modifier is invalid anyway"
+        );
+        cfg.edit_hotkey = Some(combo(&[Ctrl, Alt], Some("E")));
+        assert!(
+            edit_clash(&cfg).is_ok(),
+            "a hold that grows into edit is supported"
+        );
+        cfg.hotkey = combo(&[Ctrl, Alt, Shift], None);
+        cfg.toggle_hotkey = None;
+        cfg.edit_hotkey = Some(combo(&[Ctrl, Alt], None));
+        assert!(
+            edit_clash(&cfg).is_err(),
+            "fires on the way to a bigger hold"
+        );
+        cfg.hotkey = combo(&[Ctrl, Alt], None);
+        cfg.toggle_hotkey = Some(combo(&[Ctrl, Shift], None));
+        cfg.edit_hotkey = Some(combo(&[Ctrl, Shift, Alt], Some("E")));
+        assert!(
+            edit_clash(&cfg).is_err(),
+            "hands-free starts on the way to edit"
+        );
     }
     #[test]
     fn toggle_can_be_turned_off() {

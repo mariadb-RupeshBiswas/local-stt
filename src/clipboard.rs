@@ -93,6 +93,64 @@ fn strip_wrapper(html: &str) -> &str {
         .unwrap_or(html)
 }
 
+/// What a look at the clipboard found; Unreadable (busy, locked) is never the same as Empty.
+#[derive(Debug, PartialEq)]
+pub enum Snapshot {
+    Held(Saved),
+    Empty,
+    Unreadable,
+}
+
+// Nothing of that kind on the clipboard is a normal answer; any other error means we could not look.
+fn unreadable<T>(read: &Result<T, arboard::Error>) -> bool {
+    matches!(read, Err(e) if !matches!(e, arboard::Error::ContentNotAvailable))
+}
+
+fn snapshot_once() -> Snapshot {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return Snapshot::Unreadable;
+    };
+    let text = clipboard.get_text();
+    let html = clipboard.get().html();
+    if unreadable(&text) || unreadable(&html) {
+        return Snapshot::Unreadable;
+    }
+    match saved_from(text.ok(), html.ok()) {
+        Some(saved) => Snapshot::Held(saved),
+        None => Snapshot::Empty,
+    }
+}
+
+/// `read_saved` that tells a busy clipboard from an empty one, looking again a few times when busy.
+pub fn snapshot() -> Snapshot {
+    let mut seen = snapshot_once();
+    for _ in 0..RETRIES {
+        if seen != Snapshot::Unreadable {
+            break;
+        }
+        std::thread::sleep(RETRY_GAP);
+        seen = snapshot_once();
+    }
+    seen
+}
+
+/// True when the clipboard's text is exactly `expected`; a failed read is false, never a guess.
+pub fn holds(expected: &str) -> bool {
+    is_text(read_text().as_deref(), expected)
+}
+
+fn is_text(current: Option<&str>, expected: &str) -> bool {
+    current == Some(expected)
+}
+
+/// `restore_private`, or `clear` for a clipboard that held nothing readable; retried like a write.
+pub fn restore_retrying(previous: Option<&Saved>) -> Result<(), String> {
+    retry(RETRIES, RETRY_GAP, || match previous {
+        Some(saved) => restore_private(saved),
+        None => clear(),
+    })
+}
+
 /// Puts the saved clipboard back, with the same private marks as a dictation.
 pub fn restore_private(saved: &Saved) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
@@ -144,6 +202,25 @@ mod tests {
         });
         assert_eq!(result, Ok(()));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn only_an_exact_match_counts_as_ours_and_a_failed_read_never_does() {
+        assert!(is_text(Some("marker"), "marker"));
+        assert!(!is_text(Some("something the user copied"), "marker"));
+        assert!(!is_text(None, "marker"));
+        assert!(!is_text(Some(""), "marker"));
+    }
+
+    #[test]
+    fn nothing_there_is_not_a_failed_read_but_a_busy_clipboard_is() {
+        assert!(!unreadable(&Err::<String, _>(
+            arboard::Error::ContentNotAvailable
+        )));
+        assert!(!unreadable(&Ok::<String, arboard::Error>("x".into())));
+        assert!(unreadable(&Err::<String, _>(
+            arboard::Error::ClipboardOccupied
+        )));
     }
 
     #[test]

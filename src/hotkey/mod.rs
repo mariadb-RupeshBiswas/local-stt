@@ -181,6 +181,8 @@ pub(crate) struct Core {
     recording: Arc<AtomicBool>,
     // True from a swallowed Esc key-down until its key-up, so the pair is never split.
     esc_swallowed: bool,
+    // The hands-free or edit key from its swallowed key-down to its key-up, so auto-repeat never leaks.
+    swallowed_key: Option<String>,
 }
 
 impl Core {
@@ -194,6 +196,7 @@ impl Core {
             keys_up: true,
             recording: Arc::new(AtomicBool::new(false)),
             esc_swallowed: false,
+            swallowed_key: None,
         }
     }
 
@@ -218,6 +221,45 @@ impl Core {
             .into_iter()
             .flatten()
             .any(|t| t.key.as_deref() == Some(event_key) && *modifiers == t.modifiers)
+    }
+
+    /// `swallows`, plus every repeat and the key-up of a key whose key-down was held back,
+    /// even when a modifier was let go first.
+    fn swallows_latched(&mut self, event_key: &str, state: &KeyState) -> bool {
+        let down = state.key.as_deref() == Some(event_key);
+        if let Some(latched) = self.swallowed_key.as_deref() {
+            if latched == event_key {
+                if !down {
+                    self.swallowed_key = None;
+                }
+                return true;
+            }
+            // Another key's event with nothing held means the latched key-up was missed.
+            if state.key.is_none() {
+                self.swallowed_key = None;
+            }
+        }
+        let hit = self.swallows(event_key, &state.modifiers);
+        if hit && down {
+            self.swallowed_key = Some(event_key.to_string());
+        }
+        hit
+    }
+
+    /// Esc with a system chord held (Cmd+Opt+Esc Force Quit, Ctrl+Shift+Esc Task Manager) must reach the OS,
+    /// unless those modifiers are one of our own shortcuts held down.
+    fn is_system_chord(&self, modifiers: &BTreeSet<Modifier>) -> bool {
+        let system = modifiers.contains(&Modifier::Meta)
+            || (modifiers.contains(&Modifier::Ctrl) && modifiers.contains(&Modifier::Shift));
+        let ours = [
+            Some(&self.matcher),
+            self.toggle.as_ref(),
+            self.edit.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|m| m.modifiers == *modifiers);
+        system && !ours
     }
 
     /// Esc that cancels a recording is held back from the focused app; Esc at any other time passes.
@@ -327,12 +369,24 @@ pub(crate) fn dispatch(
         let events = guard.feed_all(state);
         let swallow = match event_key {
             Some(k) => {
-                guard.swallows(k, &state.modifiers) || guard.swallows_escape(k, state.escape)
+                let held_back = guard.swallows_latched(k, state);
+                let chord_down = state.escape && guard.is_system_chord(&state.modifiers);
+                // A chord's Esc passes; the key-up still runs so a latched pair is never split.
+                let esc = if chord_down {
+                    guard.esc_swallowed = false;
+                    false
+                } else {
+                    guard.swallows_escape(k, state.escape)
+                };
+                held_back || esc
             }
             None => {
                 // A reset or modifier change with Esc up means a lost key-up must not linger.
                 if !state.escape {
                     guard.esc_swallowed = false;
+                }
+                if state.key.is_none() {
+                    guard.swallowed_key = None;
                 }
                 false
             }
@@ -398,6 +452,14 @@ pub fn same(a: &Combo, b: &Combo) -> bool {
     let left: BTreeSet<Modifier> = a.modifiers.iter().copied().collect();
     let right: BTreeSet<Modifier> = b.modifiers.iter().copied().collect();
     left == right && a.key == b.key
+}
+
+/// True when pressing `b` passes through `a`: `a` is a modifier-only combo whose modifiers are all in `b`
+/// (so `a` fires first), and the two are not the same combo.
+pub fn leads_into(a: &Combo, b: &Combo) -> bool {
+    let left: BTreeSet<Modifier> = a.modifiers.iter().copied().collect();
+    let right: BTreeSet<Modifier> = b.modifiers.iter().copied().collect();
+    a.key.is_none() && left.is_subset(&right) && !same(a, b)
 }
 
 /// Hands-free default: the push-to-talk combo plus Space.
@@ -737,6 +799,100 @@ mod dual_tests {
         let mut c = core();
         c.set_edit(None);
         assert!(!c.swallows("E", &fs));
+    }
+
+    fn dispatch_events(c: &mut Core, state: &KeyState, key: &str) -> bool {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let core = Mutex::new(std::mem::replace(c, Core::new(fn_shift_combo())));
+        let held_back = dispatch(&core, &tx, state, Some(key));
+        *c = core.into_inner().unwrap();
+        held_back
+    }
+
+    fn fn_shift_combo() -> Combo {
+        Combo {
+            modifiers: FS.to_vec(),
+            key: None,
+        }
+    }
+
+    #[test]
+    fn edit_key_repeats_and_key_up_stay_held_back_after_a_modifier_is_let_go() {
+        let mut c = edit_core();
+        assert!(dispatch_events(&mut c, &st(FS, E, false), "E"), "key-down");
+        let shift_only = [Modifier::Shift];
+        assert!(
+            dispatch_events(&mut c, &st(&shift_only, E, false), "E"),
+            "a repeat after Fn went up"
+        );
+        assert!(
+            dispatch_events(&mut c, &st(&shift_only, None, false), "E"),
+            "its key-up"
+        );
+        assert!(
+            !dispatch_events(&mut c, &st(&shift_only, E, false), "E"),
+            "a fresh E without the combo types normally"
+        );
+    }
+
+    #[test]
+    fn a_lost_key_up_does_not_hold_the_key_back_forever() {
+        let mut c = edit_core();
+        assert!(dispatch_events(&mut c, &st(FS, E, false), "E"));
+        assert!(!dispatch_events(&mut c, &st(&[], None, false), "A"));
+        assert!(!dispatch_events(&mut c, &st(&[], E, false), "E"));
+    }
+
+    #[test]
+    fn esc_with_a_system_chord_reaches_the_os_but_our_own_hold_does_not_count() {
+        let mut c = edit_core();
+        let force_quit = [Modifier::Meta, Modifier::Alt];
+        let task_manager = [Modifier::Ctrl, Modifier::Shift];
+        let set: BTreeSet<Modifier> = force_quit.into_iter().collect();
+        assert!(c.is_system_chord(&set));
+        assert!(c.is_system_chord(&task_manager.into_iter().collect()));
+        assert!(!c.is_system_chord(&BTreeSet::new()));
+        assert!(
+            !c.is_system_chord(&FS.iter().copied().collect()),
+            "our hold, Esc cancels it"
+        );
+        c.recording.store(true, Ordering::SeqCst);
+        assert!(!dispatch_events(
+            &mut c,
+            &st(&force_quit, None, true),
+            "Escape"
+        ));
+        assert!(
+            dispatch_events(&mut c, &st(&[], None, true), "Escape"),
+            "bare Esc still cancels"
+        );
+    }
+
+    #[test]
+    fn a_modifier_only_combo_leads_into_a_longer_one() {
+        let ctrl_alt = Combo {
+            modifiers: vec![Modifier::Ctrl, Modifier::Alt],
+            key: None,
+        };
+        let ctrl_alt_e = Combo {
+            key: Some("E".into()),
+            ..ctrl_alt.clone()
+        };
+        let three = Combo {
+            modifiers: vec![Modifier::Ctrl, Modifier::Alt, Modifier::Shift],
+            key: None,
+        };
+        assert!(leads_into(&ctrl_alt, &ctrl_alt_e));
+        assert!(leads_into(&ctrl_alt, &three));
+        assert!(!leads_into(&three, &ctrl_alt));
+        assert!(
+            !leads_into(&ctrl_alt_e, &ctrl_alt),
+            "a keyed combo fires only on its key"
+        );
+        assert!(
+            !leads_into(&ctrl_alt, &ctrl_alt),
+            "identical combos are a different check"
+        );
     }
 
     #[test]
