@@ -2965,6 +2965,39 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   await ctx.close();
 }
 
+// Settings: Learn from my fixes
+{
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light&h=1400&learned=1", { tall: true });
+  const panel = page.locator("#panel-settings");
+  const learnSw = panel.getByRole("switch", { name: "Learn from my fixes" });
+  const rows = () => panel.locator(".learned-row .learned-word").allTextContents();
+  const titles = await panel.locator(".srow-title").allTextContents();
+  check("Learn from my fixes and its list sit right after Vocabulary", titles.indexOf("Learn from my fixes") === titles.indexOf("Vocabulary") + 1 && titles.indexOf("Learned from your fixes") === titles.indexOf("Vocabulary") + 2, titles);
+  check("Learn from my fixes starts on", (await learnSw.getAttribute("aria-checked")) === "true" && (await learnSw.isEnabled()));
+  await page.waitForTimeout(150);
+  check("learned fixes show as text, never as markup", JSON.stringify(await rows()) === JSON.stringify(["cooper netties", "Kubernetes", "<b>rupees</b>", "Rupesh"]) && (await panel.locator(".learned-row b").count()) === 0, await rows());
+  check("learned rows are not editable replacements", (await panel.locator(".learned-row input").count()) === 0 && (await panel.locator(".pair").count()) === 0);
+  await panel.getByRole("button", { name: "Forget cooper netties written as Kubernetes" }).click();
+  await page.waitForTimeout(250);
+  const calls = await page.evaluate(() => window.__calls.filter((c) => c.startsWith("forget_learned_word")));
+  check("Forget removes the fix through forget_learned_word and keeps focus in the list", JSON.stringify(calls) === JSON.stringify(['forget_learned_word:{"from":"cooper netties","to":"Kubernetes"}']) && JSON.stringify(await rows()) === JSON.stringify(["<b>rupees</b>", "Rupesh"]) && (await focusKey(page)) === "forget-0", calls);
+  await learnSw.click();
+  await page.waitForTimeout(300);
+  check("turning it off saves through set_config and empties the list", (await page.evaluate(() => window.__cfg.includes('set_config:{"learn_from_fixes":false}'))) && (await rows()).length === 0 && (await panel.locator(".learned-empty").isVisible()) && (await panel.locator(".learned-empty").textContent()) === "Nothing learned yet.");
+  await page.getByRole("switch", { name: "Paste into the focused app" }).click();
+  await page.waitForTimeout(250);
+  check("Learn from my fixes is disabled while paste is off", !(await learnSw.isEnabled()));
+  check("no page errors (learn from my fixes)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1400", { tall: true });
+  const panel = page.locator("#panel-settings");
+  await page.waitForTimeout(150);
+  check("with nothing learned the list says so", (await panel.locator(".learned-row").count()) === 0 && (await panel.locator(".learned-empty").isVisible()));
+  await ctx.close();
+}
+
 // toast: solid surface and Start note contrast
 for (const dark of [false, true]) {
   const ctx = await browser.newContext({ viewport: { width: 360, height: 60 }, colorScheme: dark ? "dark" : "light" });

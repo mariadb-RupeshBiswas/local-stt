@@ -3100,13 +3100,67 @@
       return { el: h("div", { class: "words-edit" }, box, error), sync: sync };
     }
 
+    // ----- Learned from your fixes: rows the app adds after you fix a misheard word; Forget removes one for good -----
+
+    var learnedRefresh = null; // set while Settings shows the list, so a words-learned event repaints it
+
+    function learnedControl() {
+      var rows = [];
+      var list = h("ul", { class: "pairs", "aria-label": "Learned from your fixes" });
+      var empty = h("div", { class: "learned-empty", text: "Nothing learned yet." });
+      var wrap = h("div", { class: "words-edit" }, empty, list);
+
+      function take(got) {
+        rows = Array.isArray(got) ? got.filter(function (r) { return r && typeof r.from === "string" && typeof r.to === "string"; }) : [];
+      }
+
+      function paint(focusKey) {
+        clear(list);
+        rows.forEach(function (row, i) {
+          var forget = h("button", { class: "icon-btn", type: "button", "data-focus": "forget-" + i,
+            "aria-label": "Forget " + row.from + " written as " + row.to, onclick: function () { forgetRow(row, i); } }, icon("trash"));
+          list.appendChild(h("li", { class: "learned-row" }, h("span", { class: "learned-word", text: row.from }), h("span", { class: "pair-arrow", "aria-hidden": "true" }, icon("chevron")), h("span", { class: "learned-word", text: row.to }), forget));
+        });
+        list.hidden = rows.length === 0;
+        empty.hidden = rows.length > 0;
+        var back = focusKey ? findFocus(wrap, focusKey) : null;
+        if (back) back.focus();
+      }
+
+      function load() {
+        return Promise.resolve(invoke("learned_words")).then(function (got) {
+          take(got);
+          paint("");
+        }).catch(function () {});
+      }
+
+      function forgetRow(row, i) {
+        Promise.resolve(invoke("forget_learned_word", { from: row.from, to: row.to })).then(function (got) {
+          take(got);
+          paint(rows.length ? "forget-" + Math.min(i, rows.length - 1) : "");
+        }).catch(function (err) { toast("Couldn't forget: " + errText(err)); });
+      }
+
+      learnedRefresh = load;
+      paint("");
+      load();
+      return wrap;
+    }
+
     function replacementsCard() {
       function stacked(title, description, control) {
         return h("div", { class: "srow srow-stack" }, h("div", { class: "srow-text" }, h("div", { class: "srow-title", text: title }), h("div", { class: "srow-desc", text: description })), control);
       }
       return card([
         stacked("Replacements", "When you say the words on the left, local-stt writes the words on the right. Stays on " + thisDevice() + ".", addSync(replacementsControl())),
-        stacked("Vocabulary", "Names and terms to spell right, one per line. It guides the speech model but can't promise a spelling. Use a replacement for a word that still comes out wrong.", addSync(vocabularyControl()))
+        stacked("Vocabulary", "Names and terms to spell right, one per line. It guides the speech model but can't promise a spelling. Use a replacement for a word that still comes out wrong.", addSync(vocabularyControl())),
+        settingRow("Learn from my fixes", "After a paste, local-stt reads that text box for a minute and a half and learns names and words you fix that it misheard. Never password fields or terminals. Off deletes what it learned.", addSync(toggle({
+          label: "Learn from my fixes",
+          value: function () { return cfg().learn_from_fixes !== false; },
+          disabled: function () { return !cfg().paste; },
+          onChange: function (v) { patchConfig({ learn_from_fixes: v }); }
+        }))),
+        stacked("Learned from your fixes", "Used after your replacements. Forget one that's wrong and it won't be learned again.", learnedControl())
       ]);
     }
 
@@ -4636,6 +4690,10 @@
     subscribe("history-changed", function () {
       if (S.tab === "history") loadHistory();
       else S.historyStale = true;
+    });
+
+    subscribe("words-learned", function () {
+      if (learnedRefresh) learnedRefresh();
     });
 
     // ---------- start ----------
