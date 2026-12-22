@@ -1,6 +1,7 @@
 //! macOS Cmd+V via CGEventPost, on the key that types "v" in the current keyboard layout.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -190,11 +191,17 @@ fn v_key_code(source: &Cf) -> u16 {
         unsafe { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), job.cast(), run_lookup) };
         answer.recv_timeout(MAIN_THREAD_WAIT).ok().flatten()
     };
-    found.unwrap_or_else(|| {
-        crate::diag::log("paste key: layout lookup failed, using the default key");
-        KEY_V
-    })
+    if let Some(code) = found {
+        LAST_V_KEY.store(code, Ordering::Relaxed);
+        return code;
+    }
+    // A busy main thread must not turn a Dvorak paste into Cmd plus the wrong letter: reuse the last good answer.
+    crate::diag::log("paste key: layout lookup failed, using the last known key");
+    LAST_V_KEY.load(Ordering::Relaxed)
 }
+
+// The last key that typed "v"; starts at the US key until a lookup answers.
+static LAST_V_KEY: AtomicU16 = AtomicU16::new(KEY_V);
 
 fn key_event(source: &Cf, key_code: u16, key_down: bool) -> Option<Cf> {
     // SAFETY: source is a live CGEventSource; returns an owned event or null.

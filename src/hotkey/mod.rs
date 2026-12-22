@@ -214,6 +214,10 @@ impl Core {
     /// Esc that cancels a recording is held back from the focused app; Esc at any other time passes.
     fn swallows_escape(&mut self, event_key: &str, escape_down: bool) -> bool {
         if event_key != ESCAPE_KEY {
+            // Esc is up by now, so a key-up lost to a UAC prompt cannot swallow the next Esc.
+            if !escape_down {
+                self.esc_swallowed = false;
+            }
             return false;
         }
         if !escape_down {
@@ -688,6 +692,17 @@ mod dual_tests {
             c.feed_all(&st(FS, Some("Space"), false)),
             vec![HotkeyEvent::Interrupted]
         );
+    }
+
+    #[test]
+    fn a_lost_esc_key_up_does_not_swallow_the_next_esc() {
+        let mut c = core();
+        c.recording.store(true, Ordering::SeqCst);
+        assert!(c.swallows_escape("Escape", true));
+        c.recording.store(false, Ordering::SeqCst);
+        // The key-up never arrives; another key goes by with Esc up.
+        assert!(!c.swallows_escape("A", false));
+        assert!(!c.swallows_escape("Escape", true));
     }
 
     #[test]
