@@ -195,7 +195,7 @@ Open the app from the menu bar or tray icon.
 | Paste | Paste into the focused app, or only copy to the clipboard | Paste |
 | Smart formatting | Numbered lists from spoken markers, mixed freely ("first point ... point two ... number three"); removes "uh", "um" and "er"; fixes spacing. English output only | On |
 | Spoken commands | Say "new line", "new paragraph" (also "next line", "line break", "skip a line", "start a new paragraph") or "scratch that" (removes the sentence, or the clause after a comma) while you dictate. Each must be its own clause. English output only; never applied to notes | On |
-| Say "press enter" to send | A dictation that ends with "press enter" or "send it" is pasted without those words, then Return is pressed once. Needs Paste on; English output only | Off |
+| Say "press enter" to send | A dictation that ends with "press enter" or "send it" as its own sentence ("Thanks. Send it.") is pasted without those words, then Return is pressed once. Needs Paste on; English output only | Off |
 | Restore clipboard | Put your previous clipboard back after pasting | Off |
 | Replacements (Words) | "Heard -> write" pairs that fix names and terms Whisper keeps getting wrong; case-insensitive, whole words | Empty |
 | Vocabulary (Words) | Names and terms, one per line, given to Whisper as spelling hints | Empty |

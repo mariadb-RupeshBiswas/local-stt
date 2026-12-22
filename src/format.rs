@@ -629,8 +629,10 @@ fn in_prompt_order(heard: &[String], entries: &[Vec<String>]) -> [Option<usize>;
 fn loops_entries(heard: &[String], entries: &[Vec<String>]) -> bool {
     (1..heard.len()).any(|period| {
         let repeats = (period..heard.len()).all(|i| heard[i] == heard[i - period]);
-        let once = in_prompt_order(&heard[..period], entries);
-        repeats && (once[1].is_some() || once[2].is_some())
+        repeats && {
+            let once = in_prompt_order(&heard[..period], entries);
+            once[1].is_some() || once[2].is_some()
+        }
     })
 }
 
@@ -791,6 +793,14 @@ fn scratch_once(text: &str) -> Option<String> {
 
 const SEND: [&[&str]; 2] = [&["press", "enter"], &["send", "it"]];
 
+// A wrong Return sends a cut message, so only a full sentence before counts: no comma, no list number ("2.").
+fn ends_a_sentence(before: &str) -> bool {
+    let Some(body) = before.strip_suffix('.') else {
+        return before.is_empty() || before.ends_with(['!', '?', '\n']);
+    };
+    !body.ends_with(|c: char| c.is_ascii_digit())
+}
+
 /// The text before a closing standalone "press enter" or "send it"; None when the dictation does not end with one.
 pub fn strip_send_command(text: &str) -> Option<String> {
     let ws = words(text);
@@ -806,9 +816,9 @@ pub fn strip_send_command(text: &str) -> Option<String> {
         let Some(end) = standalone(text, span[0].start, span[span.len() - 1].end) else {
             continue;
         };
-        if text[end..].trim().is_empty() {
-            let kept = text[..span[0].start].trim_end().trim_end_matches(',');
-            return Some(kept.trim_end().to_string());
+        let kept = text[..span[0].start].trim_end();
+        if text[end..].trim().is_empty() && ends_a_sentence(kept) {
+            return Some(kept.to_string());
         }
     }
     None
@@ -1520,7 +1530,6 @@ mod tests {
             strip("See you at five. Press enter.").as_deref(),
             Some("See you at five.")
         );
-        assert_eq!(strip("Looks good, send it.").as_deref(), Some("Looks good"));
         assert_eq!(strip("Looks good. SEND IT").as_deref(), Some("Looks good."));
         assert_eq!(strip("Press enter.").as_deref(), Some(""));
         assert_eq!(
@@ -1539,6 +1548,10 @@ mod tests {
             "Press enter to continue.",
             "You press enter.",
             "Send, it.",
+            "Looks good, send it.",
+            "If you have the file, send it.",
+            "1. Buy milk.\n2. Send it.",
+            "We meet at 5. Send it.",
             "Hello",
             "",
         ] {

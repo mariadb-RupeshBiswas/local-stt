@@ -2157,6 +2157,13 @@ mod tests {
             run("Please send it.", ALL),
             Some(("Please send it.".to_string(), false))
         );
+        for raw in [
+            "If you have the file, send it.",
+            "Point one, buy milk. Point two, send it.",
+        ] {
+            let (_, enter) = run(raw, ALL).unwrap();
+            assert!(!enter, "{raw}");
+        }
     }
 
     #[test]

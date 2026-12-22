@@ -13,8 +13,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only as its own clause, so "add a new line of products" stays text. English output only; notes
   are never edited.
 - Say "press enter" to send (Settings, off by default): a dictation that ends with "press enter" or
-  "send it" is pasted without those words, then Return is pressed once. Nothing is pressed when the
-  paste did not happen.
+  "send it" as its own sentence is pasted without those words, then Return is pressed once. After a
+  comma or a list number it stays text, and nothing is pressed when the paste did not happen.
 
 ### Changed
 
