@@ -2986,7 +2986,7 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   check("turning it off saves through set_config and empties the list", (await page.evaluate(() => window.__cfg.includes('set_config:{"learn_from_fixes":false}'))) && (await rows()).length === 0 && (await panel.locator(".learned-empty").isVisible()) && (await panel.locator(".learned-empty").textContent()) === "Nothing learned yet.");
   await page.getByRole("switch", { name: "Paste into the focused app" }).click();
   await page.waitForTimeout(250);
-  check("Learn from my fixes is disabled while paste is off", !(await learnSw.isEnabled()));
+  check("Learn from my fixes stays usable while paste is off, so it can still be turned off", await learnSw.isEnabled());
   check("no page errors (learn from my fixes)", errors.length === 0, errors);
   await ctx.close();
 }
@@ -2995,6 +2995,25 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   const panel = page.locator("#panel-settings");
   await page.waitForTimeout(150);
   check("with nothing learned the list says so", (await panel.locator(".learned-row").count()) === 0 && (await panel.locator(".learned-empty").isVisible()));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1400&learned=1", { tall: true });
+  const panel = page.locator("#panel-settings");
+  await page.waitForTimeout(150);
+  await panel.getByRole("button", { name: "Forget cooper netties written as Kubernetes" }).click();
+  await page.waitForTimeout(200);
+  await panel.getByRole("button", { name: "Forget <b>rupees</b> written as Rupesh" }).click();
+  await page.waitForTimeout(250);
+  check("forgetting the last fix leaves focus on the empty message, not the page", (await focusKey(page)) === "learned-empty" && (await panel.locator(".learned-empty").textContent()) === "Nothing learned yet.", await focusKey(page));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1400&learned=fail", { tall: true });
+  const panel = page.locator("#panel-settings");
+  await page.waitForTimeout(150);
+  const text = await panel.locator(".learned-empty").textContent();
+  check("a failed read says it failed and never shows an empty list", text.startsWith("Couldn't load what was learned") && !text.includes("Nothing learned yet") && (await panel.locator(".learned-row").count()) === 0, text);
   await ctx.close();
 }
 

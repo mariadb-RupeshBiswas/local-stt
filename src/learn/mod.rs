@@ -13,12 +13,19 @@ use crate::app::lock;
 use crate::config::WordReplacement;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 use store::Learned;
+
+// A browser builds its accessibility tree a moment after it is first asked, so the box is looked for a few times.
+const FOCUS_TRIES: u32 = 5;
+const FOCUS_RETRY: Duration = Duration::from_millis(300);
 
 // Bumped by every paste, dictation and edit; a watch keeps going only while the number is still its own.
 static WATCH: AtomicU64 = AtomicU64::new(0);
 // Loaded from disk on first use; every change is saved at once.
 static LEARNED: Mutex<Option<Learned>> = Mutex::new(None);
+// Bumped under the LEARNED lock when learning is turned off, so a watch still running then never writes again.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn with_learned<T>(f: impl FnOnce(&mut Learned) -> T) -> T {
     let mut slot = lock(&LEARNED);
@@ -55,14 +62,26 @@ pub fn forget(rule: &WordReplacement) -> bool {
 /// Learning turned off: stop watching and delete everything it kept.
 pub fn clear() {
     interrupt();
-    with_learned(|learned| *learned = Learned::default());
-    store::delete();
+    with_learned(|learned| {
+        EPOCH.fetch_add(1, Ordering::SeqCst);
+        *learned = Learned::default();
+        store::delete();
+    });
+}
+
+/// The current learning epoch, to hand to `teach` from a watch.
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::SeqCst)
 }
 
 /// One learning pass over the fixes found after a paste; true when the learned rules changed.
-pub fn teach(found: &[fixes::Fix], own: &[WordReplacement]) -> bool {
+/// Nothing is learned when learning was turned off since `epoch` was read.
+pub fn teach(found: &[fixes::Fix], own: &[WordReplacement], epoch: u64) -> bool {
     with_learned(|learned| {
-        let change = learned.learn(found, own);
+        let now = EPOCH.load(Ordering::SeqCst);
+        let Some(change) = learn_if_current(learned, now, epoch, found, own) else {
+            return false;
+        };
         store::save(learned);
         if change.any() {
             crate::diag::log(&format!(
@@ -72,6 +91,17 @@ pub fn teach(found: &[fixes::Fix], own: &[WordReplacement]) -> bool {
         }
         change.any()
     })
+}
+
+// A watch that began before learning was turned off learns nothing, and leaves no file behind.
+fn learn_if_current(
+    learned: &mut Learned,
+    now: u64,
+    began: u64,
+    found: &[fixes::Fix],
+    own: &[WordReplacement],
+) -> Option<store::Change> {
+    (now == began).then(|| learned.learn(found, own))
 }
 
 /// Watches the focused text box after a paste, on its own thread, and learns from the fixes made there.
@@ -89,7 +119,15 @@ pub fn after_paste(
     let id = WATCH.fetch_add(1, Ordering::SeqCst) + 1;
     let pasted = pasted.to_string();
     std::thread::spawn(move || {
-        let Some(mut text_box) = platform::focused() else {
+        let mut found_box = None;
+        for _ in 0..FOCUS_TRIES {
+            found_box = platform::focused();
+            if found_box.is_some() || WATCH.load(Ordering::SeqCst) != id {
+                break;
+            }
+            std::thread::sleep(FOCUS_RETRY);
+        }
+        let Some(mut text_box) = found_box else {
             return;
         };
         let mut wait = |pause| {
@@ -114,4 +152,23 @@ pub fn after_paste(
     _still_on: impl Fn() -> bool + Send + 'static,
     _learned: impl FnOnce(&[fixes::Fix]) + Send + 'static,
 ) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watch_from_before_learning_was_turned_off_learns_nothing() {
+        let found = [fixes::Fix {
+            heard: "cooper netties".into(),
+            fixed: "Kubernetes".into(),
+            sentence_start: false,
+        }];
+        let mut learned = Learned::default();
+        assert_eq!(learn_if_current(&mut learned, 2, 1, &found, &[]), None);
+        assert_eq!(learned, Learned::default());
+        let change = learn_if_current(&mut learned, 2, 2, &found, &[]);
+        assert_eq!(change.map(|c| c.learned), Some(1));
+    }
 }

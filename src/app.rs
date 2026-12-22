@@ -1739,9 +1739,10 @@ fn learn_after_paste(app: &AppHandle, text: &str) {
     let check = app.clone();
     let still_on = move || shared(&check).config().learn_from_fixes;
     let teach = app.clone();
+    let epoch = crate::learn::epoch();
     let learned = move |found: &[crate::learn::fixes::Fix]| {
         let own = shared(&teach).config().word_replacements;
-        if crate::learn::teach(found, &own) {
+        if crate::learn::teach(found, &own, epoch) {
             let _ = teach.emit("words-learned", ());
         }
     };

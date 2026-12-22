@@ -14,11 +14,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   learned at once, a single word after the same fix twice; sound-alike everyday words ("their" and
   "there"), wording changes and endings are never learned. Learned fixes are listed under the
   Words settings with Forget, and fixing what a learned rule wrote takes it back; neither is
-  learned again. Your own replacements always win. Read only: nothing is typed, password fields,
-  terminals and very long documents are never read, and only the word pair is kept. Turning it
-  off deletes what it learned. It works where an app shows its text to Accessibility (most Mac
-  apps and browsers, Windows apps); apps that keep their text from it, such as some Electron
-  apps, are skipped.
+  learned again. Your own replacements always win, and one everyday word ("right") is never
+  rewritten everywhere. Read only: nothing is typed, password fields and terminals are never read,
+  very long documents are dropped, and only the word pair is kept. Turning it off deletes what it
+  learned. It works where an app shows its text box to Accessibility, as native apps do; browsers
+  and Electron apps vary, and an app that keeps its text hidden is skipped.
 
 ## [0.17.0] - 2026-12-22
 

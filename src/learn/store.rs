@@ -572,6 +572,10 @@ pub fn sightings_needed(fix: &Fix) -> Option<u32> {
         return None;
     }
     let heard = plain(&fix.heard);
+    // One everyday word ("right", "sale") is right too often to be rewritten everywhere.
+    if heard.len() == 1 && is_common(&heard[0]) {
+        return None;
+    }
     let fixed_common = plain(&fix.fixed).iter().all(|w| is_common(w));
     if fix.heard.to_lowercase() == fix.fixed.to_lowercase() {
         // Only a capital added mid-sentence names something, as in "github" to "GitHub".
@@ -644,10 +648,14 @@ impl Learned {
     /// One learning pass over the fixes found after one paste; `own` is the user's Words list, never changed here.
     pub fn learn(&mut self, fixes: &[Fix], own: &[WordReplacement]) -> Change {
         let mut change = Change::default();
+        let mut this_paste: Vec<(String, &str)> = Vec::new();
         for fix in fixes {
-            if !related(fix) {
+            // The same fix twice in one message is one sighting: it is still one context.
+            let pair = (key(&fix.heard), fix.fixed.as_str());
+            if !related(fix) || this_paste.contains(&pair) {
                 continue;
             }
+            this_paste.push(pair);
             // The user fixed what a learned rule wrote, so that rule was wrong.
             if let Some(rule) = self.rules.iter().find(|r| r.to == fix.heard).cloned() {
                 self.rules.retain(|r| !same_rule(r, &rule));
@@ -722,6 +730,14 @@ mod tests {
     }
 
     #[test]
+    fn the_same_fix_twice_in_one_paste_counts_once() {
+        let mut learned = Learned::default();
+        let twice = [fix("rupees", "Rupesh"), fix("Rupees", "Rupesh")];
+        assert_eq!(learned.learn(&twice, &[]).learned, 0);
+        assert_eq!(learned.seen[0].count, 1);
+    }
+
+    #[test]
     fn a_different_fix_for_the_same_words_starts_the_count_over() {
         let mut learned = Learned::default();
         learned.learn(&[fix("rupees", "Rupesh")], &[]);
@@ -782,7 +798,17 @@ mod tests {
         };
         assert_eq!(sightings_needed(&opening), None);
         assert_eq!(sightings_needed(&fix("GitHub", "github")), None);
-        assert_eq!(sightings_needed(&fix("hello", "Hello")), Some(3));
+        assert_eq!(sightings_needed(&fix("hello", "Hello")), None);
+    }
+
+    #[test]
+    fn one_everyday_word_is_never_rewritten_everywhere() {
+        let mut learned = Learned::default();
+        for _ in 0..4 {
+            learned.learn(&[fix("right", "Wright"), fix("sale", "Seil")], &[]);
+        }
+        assert!(learned.rules.is_empty());
+        assert_eq!(sightings_needed(&fix("rupees", "Rupesh")), Some(2));
     }
 
     #[test]

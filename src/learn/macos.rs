@@ -7,6 +7,9 @@ use std::ffi::{c_char, c_void};
 type CFTypeRef = *const c_void;
 
 const AX_OK: i32 = 0;
+// A box with no subrole answers with one of these; any other failure (a busy app) counts as a password field.
+const AX_NO_VALUE: i32 = -25212;
+const AX_UNSUPPORTED: i32 = -25205;
 const UTF8: u32 = 0x0800_0100;
 const SINT64: isize = 4;
 // A longer box is a document; copying it every second would cost the app it belongs to.
@@ -152,18 +155,41 @@ pub fn focused() -> Option<Focused> {
     }
     let app = element(&system, "AXFocusedApplication")?;
     let app_pid = pid(&app)?;
-    let title = attribute(&app, "AXTitle").and_then(|t| string(&t));
-    if title.is_some_and(|t| TERMINALS.contains(&t.as_str())) {
+    // local-stt's own window (Settings, the Words list) is never watched.
+    if u32::try_from(app_pid).ok() == Some(std::process::id()) {
+        return None;
+    }
+    // The app's name comes from the system, not the app, so a busy terminal cannot slip past; no name, no watch.
+    let name = crate::focus::app_name()?;
+    if TERMINALS.contains(&name.as_str()) {
         return None;
     }
     let focused = element(&app, "AXFocusedUIElement")?;
     let role = attribute(&focused, "AXRole").and_then(|r| string(&r))?;
-    TEXT_ROLES.contains(&role.as_str()).then_some(Focused {
+    if !TEXT_ROLES.contains(&role.as_str()) || maybe_password(&focused) {
+        return None;
+    }
+    Some(Focused {
         system,
         app_pid,
         app,
         element: focused,
     })
+}
+
+// True unless the box is known not to be a password field: an app too busy to say counts as one.
+fn maybe_password(element: &Owned) -> bool {
+    let key = cfstr("AXSubrole");
+    let mut out: CFTypeRef = std::ptr::null();
+    // SAFETY: element is a live AXUIElement; on success `out` is a retained value we own.
+    let rc = unsafe { AXUIElementCopyAttributeValue(element.0, key.0, &mut out) };
+    if rc == AX_NO_VALUE || rc == AX_UNSUPPORTED {
+        return false;
+    }
+    if rc != AX_OK || out.is_null() {
+        return true;
+    }
+    string(&Owned(out)).is_none_or(|subrole| subrole == "AXSecureTextField")
 }
 
 impl Focused {
@@ -187,8 +213,7 @@ impl TextBox for Focused {
             return Look::Gone;
         }
         // A "show password" switch can turn a box into a password field, so this is checked every time.
-        let subrole = attribute(&self.element, "AXSubrole").and_then(|s| string(&s));
-        if subrole.as_deref() == Some("AXSecureTextField") {
+        if maybe_password(&self.element) {
             return Look::Gone;
         }
         let length = attribute(&self.element, "AXNumberOfCharacters").and_then(|n| number(&n));

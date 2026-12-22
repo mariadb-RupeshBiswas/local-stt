@@ -148,6 +148,23 @@ fn diff(a: &[&str], b: &[&str]) -> Option<Vec<Hunk>> {
     Some(hunks)
 }
 
+// Drops words at either end of a change that differ only in case ("the rupees" to "The Rupesh"):
+// a capital at a sentence start is not part of the fix.
+fn trim_case_edges(hunk: &Hunk, a: &[&str], b: &[&str]) -> Hunk {
+    let same = |x: &str, y: &str| x.to_lowercase() == y.to_lowercase();
+    let mut old = hunk.old.clone();
+    let mut new = hunk.new.clone();
+    while old.len() > 1 && new.len() > 1 && same(a[old.start], b[new.start]) {
+        old.start += 1;
+        new.start += 1;
+    }
+    while old.len() > 1 && new.len() > 1 && same(a[old.end - 1], b[new.end - 1]) {
+        old.end -= 1;
+        new.end -= 1;
+    }
+    Hunk { old, new }
+}
+
 // A change touches the pasted words when it removes one of them or adds words between two of them.
 fn touches(hunk: &Hunk, span: &Range<usize>) -> bool {
     if hunk.old.is_empty() {
@@ -235,6 +252,7 @@ pub fn fixes(before: &str, after: &str, pasted: &str) -> Vec<Fix> {
     }
     let mut out = Vec::new();
     for hunk in &touching {
+        let hunk = trim_case_edges(hunk, &before_words, &after_words);
         let inside = span.start <= hunk.old.start && hunk.old.end <= span.end;
         let sized = (1..=MAX_FIX_WORDS).contains(&hunk.old.len())
             && (1..=MAX_FIX_WORDS).contains(&hunk.new.len());
@@ -471,6 +489,15 @@ mod tests {
         let pasted = "I don't know";
         assert!(shows("I\0don't know", "I don't know"));
         assert!(fixes("I\0don't know", "I\0don't now", pasted).len() <= 1);
+    }
+
+    #[test]
+    fn a_sentence_capital_beside_the_fix_is_left_out() {
+        let pasted = "the rupees file is ready";
+        assert_eq!(
+            fixes(pasted, "The Rupesh file is ready", pasted),
+            vec![fix("rupees", "Rupesh")]
+        );
     }
 
     #[test]

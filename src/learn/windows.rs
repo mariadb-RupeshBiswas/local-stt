@@ -46,6 +46,12 @@ pub fn focused() -> Option<Focused> {
     }
     // SAFETY: a live client; a focus that vanished meanwhile comes back as an error.
     let element = unsafe { auto.GetFocusedElement() }.ok()?;
+    // local-stt's own window (Settings, the Words list) is never watched.
+    // SAFETY: a plain property read on a live element.
+    let owner = unsafe { element.CurrentProcessId() }.ok()?;
+    if u32::try_from(owner).ok() == Some(std::process::id()) {
+        return None;
+    }
     // SAFETY: a plain property read on a live element.
     let kind = unsafe { element.CurrentControlType() }.ok()?;
     let types_text = kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId;

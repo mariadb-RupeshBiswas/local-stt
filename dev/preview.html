@@ -655,8 +655,9 @@
         window.__cfg.push("request_screen_access");
         return false;
       },
-      // ?learned=1 seeds two learned fixes, one holding markup that must stay text; turning learning off clears them, like the app
+      // ?learned=1 seeds two learned fixes, one holding markup that must stay text; ?learned=fail fails the read; off clears them, like the app
       learned_words: function () {
+        if (params.get("learned") === "fail") throw "the learned words file could not be read";
         if (data.learned === undefined) {
           data.learned = params.get("learned") === "1" ? [{ from: "cooper netties", to: "Kubernetes" }, { from: "<b>rupees</b>", to: "Rupesh" }] : [];
         }

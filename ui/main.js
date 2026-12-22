@@ -3105,9 +3105,10 @@
     var learnedRefresh = null; // set while Settings shows the list, so a words-learned event repaints it
 
     function learnedControl() {
-      var rows = [];
+      var rows = null; // null until the app answers, so an empty list never flashes before the real one
       var list = h("ul", { class: "pairs", "aria-label": "Learned from your fixes" });
-      var empty = h("div", { class: "learned-empty", text: "Nothing learned yet." });
+      // focusable so Forget on the last row leaves focus here, read out, instead of on the page
+      var empty = h("div", { class: "learned-empty", tabindex: "-1", "data-focus": "learned-empty", hidden: true });
       var wrap = h("div", { class: "words-edit" }, empty, list);
 
       function take(got) {
@@ -3116,12 +3117,17 @@
 
       function paint(focusKey) {
         clear(list);
+        if (rows === null) {
+          list.hidden = true;
+          return;
+        }
         rows.forEach(function (row, i) {
           var forget = h("button", { class: "icon-btn", type: "button", "data-focus": "forget-" + i,
             "aria-label": "Forget " + row.from + " written as " + row.to, onclick: function () { forgetRow(row, i); } }, icon("trash"));
           list.appendChild(h("li", { class: "learned-row" }, h("span", { class: "learned-word", text: row.from }), h("span", { class: "pair-arrow", "aria-hidden": "true" }, icon("chevron")), h("span", { class: "learned-word", text: row.to }), forget));
         });
         list.hidden = rows.length === 0;
+        empty.textContent = "Nothing learned yet.";
         empty.hidden = rows.length > 0;
         var back = focusKey ? findFocus(wrap, focusKey) : null;
         if (back) back.focus();
@@ -3131,18 +3137,23 @@
         return Promise.resolve(invoke("learned_words")).then(function (got) {
           take(got);
           paint("");
-        }).catch(function () {});
+        }).catch(function (err) {
+          // a failed read says so; it never shows as an empty list
+          rows = null;
+          paint("");
+          empty.textContent = "Couldn't load what was learned: " + errText(err);
+          empty.hidden = false;
+        });
       }
 
       function forgetRow(row, i) {
         Promise.resolve(invoke("forget_learned_word", { from: row.from, to: row.to })).then(function (got) {
           take(got);
-          paint(rows.length ? "forget-" + Math.min(i, rows.length - 1) : "");
+          paint(rows.length ? "forget-" + Math.min(i, rows.length - 1) : "learned-empty");
         }).catch(function (err) { toast("Couldn't forget: " + errText(err)); });
       }
 
       learnedRefresh = load;
-      paint("");
       load();
       return wrap;
     }
@@ -3157,7 +3168,6 @@
         settingRow("Learn from my fixes", "After a paste, local-stt reads that text box for a minute and a half and learns names and words you fix that it misheard. Never password fields or terminals. Off deletes what it learned.", addSync(toggle({
           label: "Learn from my fixes",
           value: function () { return cfg().learn_from_fixes !== false; },
-          disabled: function () { return !cfg().paste; },
           onChange: function (v) { patchConfig({ learn_from_fixes: v }); }
         }))),
         stacked("Learned from your fixes", "Used after your replacements. Forget one that's wrong and it won't be learned again.", learnedControl())

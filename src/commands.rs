@@ -132,11 +132,6 @@ pub async fn set_config(
         crate::insights::clear_apps();
         let _ = tauri::Emitter::emit(&app, "insights-changed", ());
     }
-    if before.learn_from_fixes && !next.learn_from_fixes {
-        // "Off" deletes what was learned, like history.
-        crate::learn::clear();
-        let _ = tauri::Emitter::emit(&app, "words-learned", ());
-    }
     if before.learn_my_voice && !next.learn_my_voice {
         // "Off" deletes the voice fingerprint, like history.
         crate::notes::myvoice::clear();
@@ -152,6 +147,11 @@ pub async fn set_config(
         }
     }
     let saved = state.update_config(|c| *c = next.clone());
+    if before.learn_from_fixes && !saved.learn_from_fixes {
+        // "Off" deletes what was learned, like history; after the save, so no new watch can start in between.
+        crate::learn::clear();
+        let _ = tauri::Emitter::emit(&app, "words-learned", ());
+    }
     let keep_changed = (saved.history_keep_days, saved.notes_keep_days)
         != (before.history_keep_days, before.notes_keep_days);
     if keep_changed {
