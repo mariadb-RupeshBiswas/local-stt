@@ -560,7 +560,7 @@ fn run_last_dictation(app: AppHandle, action: LastAction) {
                 // Choosing Paste is a request to paste, whatever the automatic paste setting says.
                 let mut cfg = cfg;
                 cfg.paste = true;
-                match write_and_paste(&cfg, &entry.text, false) {
+                match write_and_paste(&cfg, &entry.text, false, false) {
                     Ok(done) => {
                         diag::log("last dictation pasted from the menu");
                         show_paste_result(&app, &cfg, done, false);
@@ -1630,7 +1630,7 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
             return fail(app, &e, cfg.sounds);
         }
     };
-    let done = match write_and_paste(&cfg, &text, salvaged) {
+    let done = match write_and_paste(&cfg, &text, salvaged, press_enter) {
         Ok(done) => done,
         Err(e) => {
             diag::log(&format!("clipboard write failed: {e}"));
@@ -1673,7 +1673,12 @@ fn restore_delay() -> Duration {
 }
 
 /// The dictation path after the words are final: clipboard, paste keystroke, restore.
-fn write_and_paste(cfg: &Config, text: &str, salvaged: bool) -> Result<PasteDone, String> {
+fn write_and_paste(
+    cfg: &Config,
+    text: &str,
+    salvaged: bool,
+    press_enter: bool,
+) -> Result<PasteDone, String> {
     let previous = if cfg.restore_clipboard {
         clipboard::read_saved()
     } else {
