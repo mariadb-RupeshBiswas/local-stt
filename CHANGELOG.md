@@ -6,6 +6,28 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Tray menu: Copy Last Dictation and Paste Last Dictation put your newest saved dictation on the
+  clipboard or paste it into the focused app. Both are greyed out when History is off or empty, and
+  the menu never shows the words.
+- A recording whose microphone delivers only digital silence for 1.5 s (muted or dead input) shows
+  "No sound from the microphone" once, then the pill goes back to Recording.
+- macOS: Accessibility is watched for the whole session. Taking it away shows the tray problem
+  instead of a shortcut that silently stops working; allowing it again restarts the shortcut.
+- Notes: a segment that cannot be transcribed is logged (the cause only), and the note says so
+  once, after the third.
+
+### Changed
+
+- Restore clipboard waits 1.5 s instead of 0.4 s, so slow apps (Electron, remote desktop) read the
+  dictation before the old clipboard comes back, and a rich copy keeps its formatting (HTML).
+- A dictation that only repeats your vocabulary list is transcribed again without the list,
+  instead of being dropped. Live text still drops it.
+- A model file that fails its checksum is deleted, so the Model tab offers the download again.
+- The troubleshooting log records how long the microphone took to open, and a settings save that
+  fails.
+
 ## [0.16.0] - 2026-12-21
 
 ### Added

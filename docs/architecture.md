@@ -50,7 +50,7 @@ becomes a paste.**
    lists ("point one ... point two") into a numbered list. Then your **Words list** (Settings) applies:
    "heard -> write" replacements, case-insensitive and whole-word (`format::apply_replacements`).
    Its vocabulary was already given to Whisper as spelling hints (`transcribe_with_words` in
-   `src/app.rs`); a transcript that only repeats the vocabulary is dropped.
+   `src/app.rs`); a transcript that only repeats the vocabulary is transcribed again without it.
 7. The text goes on the **clipboard** (marked private, so clipboard managers skip it), and the app
    sends **Cmd + V** or **Ctrl + V** to paste it.
 8. The text is saved to **history** (if history is on) and the pill shows "Pasted", then hides.

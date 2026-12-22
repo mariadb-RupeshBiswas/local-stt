@@ -182,7 +182,7 @@ Insights keep totals only (counts per day, the 200 words you use most, words per
 
 ## Settings
 
-Open the app from the menu bar or tray icon.
+Open the app from the menu bar or tray icon. The same menu has **Copy Last Dictation** and **Paste Last Dictation**, which take your newest saved dictation from History (both are greyed out when History is off or empty).
 
 ![Settings, light and dark](https://raw.githubusercontent.com/mariadb-RupeshBiswas/local-stt/main/docs/screenshots/main-settings.png)
 
@@ -194,7 +194,7 @@ Open the app from the menu bar or tray icon.
 | Spoken language | Auto-detect or a fixed language | Auto-detect |
 | Paste | Paste into the focused app, or only copy to the clipboard | Paste |
 | Smart formatting | Numbered lists from spoken markers, mixed freely ("first point ... point two ... number three"); removes "uh", "um" and "er"; fixes spacing. English output only | On |
-| Restore clipboard | Put your previous clipboard back after pasting | Off |
+| Restore clipboard | Put your previous clipboard back 1.5 s after pasting, formatting (HTML) included | Off |
 | Replacements (Words) | "Heard -> write" pairs that fix names and terms Whisper keeps getting wrong; case-insensitive, whole words | Empty |
 | Vocabulary (Words) | Names and terms, one per line, given to Whisper as spelling hints | Empty |
 | Microphone | System default or a specific input | System default |
