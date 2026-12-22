@@ -71,6 +71,8 @@ impl Session {
                 return app::fail(app, pill, cfg.sounds);
             }
         };
+        // The rewrite will change the box a dictation may be watched in; it is not the user's fix.
+        crate::learn::interrupt();
         let recorder = match held {
             Some(r) => r,
             None => {

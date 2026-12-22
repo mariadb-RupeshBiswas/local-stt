@@ -24,15 +24,16 @@ pub struct Timing {
     pub looks: u32,
 }
 
-// The paste shows within two seconds; fixes come within a minute and a half or not at all.
+// The paste shows within three seconds (a browser builds its tree late); fixes come within a minute and a half.
 pub const TIMING: Timing = Timing {
     landing_step: Duration::from_millis(200),
-    landing_looks: 10,
-    step: Duration::from_secs(1),
-    looks: 90,
+    landing_looks: 15,
+    step: Duration::from_millis(500),
+    looks: 180,
 };
 
 /// The box just after the paste and as the user left it; None when the paste never showed or nothing changed.
+/// Only text seen twice in a row counts, so a word still being typed is never learned half done.
 /// `wait` sleeps and returns false once watching should stop (another dictation, learning turned off).
 pub fn watch(
     text_box: &mut impl TextBox,
@@ -55,19 +56,26 @@ pub fn watch(
         }
     }
     let before = before?;
-    let mut last = before.clone();
+    let mut settled = before.clone();
+    let mut previous = before.clone();
     for _ in 0..timing.looks {
         if !wait(timing.step) {
             break;
         }
-        match text_box.look() {
-            // Sending a message empties the box: how it read a moment before is how the user left it.
-            Look::Text(text) if text.trim().is_empty() => break,
-            Look::Text(text) => last = text,
+        let text = match text_box.look() {
+            Look::Text(text) => text,
             Look::Gone => break,
+        };
+        // A sent message, a placeholder or the next message: the last settled text is how the user left it.
+        if text.trim().is_empty() || !fixes::intact(&before, &text, pasted) {
+            break;
         }
+        if text == previous {
+            settled = text.clone();
+        }
+        previous = text;
     }
-    (last != before).then_some((before, last))
+    (settled != before).then_some((before, settled))
 }
 
 #[cfg(test)]
@@ -123,6 +131,7 @@ mod tests {
             text("Hi"),
             text("Hi ask rupees"),
             text("Hi ask Rupesh"),
+            text("Hi ask Rupesh"),
             text(""),
         ]);
         let seen = watch(&mut slow_app, "ask rupees", &FAST, &mut always);
@@ -147,8 +156,41 @@ mod tests {
     }
 
     #[test]
+    fn a_word_still_being_typed_is_not_kept() {
+        let mut typing = Scripted::new(&[
+            text("ask rupees"),
+            text("ask Rup"),
+            text("ask Rupe"),
+            text("ask Rupesh"),
+            Look::Gone,
+        ]);
+        assert_eq!(watch(&mut typing, "ask rupees", &FAST, &mut always), None);
+    }
+
+    #[test]
+    fn a_placeholder_or_the_next_message_ends_the_watch() {
+        let mut chat = Scripted::new(&[
+            text("ask rupees about the plan"),
+            text("ask Rupesh about the plan"),
+            text("ask Rupesh about the plan"),
+            text("Message the team"),
+            text("Message the team"),
+        ]);
+        let seen = watch(&mut chat, "ask rupees about the plan", &FAST, &mut always);
+        assert_eq!(
+            seen.map(|(_, after)| after),
+            Some("ask Rupesh about the plan".to_string())
+        );
+    }
+
+    #[test]
     fn moving_focus_keeps_what_was_seen_before() {
-        let mut moved = Scripted::new(&[text("ask rupees"), text("ask Rupesh"), Look::Gone]);
+        let mut moved = Scripted::new(&[
+            text("ask rupees"),
+            text("ask Rupesh"),
+            text("ask Rupesh"),
+            Look::Gone,
+        ]);
         let seen = watch(&mut moved, "ask rupees", &FAST, &mut always);
         assert_eq!(seen.map(|(_, after)| after), Some("ask Rupesh".to_string()));
     }
@@ -162,15 +204,15 @@ mod tests {
 
     #[test]
     fn a_new_dictation_stops_the_watch_and_keeps_the_fixes_so_far() {
-        let mut box_ = Scripted::new(&[text("ask rupees"), text("ask Rupesh")]);
+        let mut box_ = Scripted::new(&[text("ask rupees"), text("ask Rupesh"), text("ask Rupesh")]);
         let mut waits = 0;
         let mut until_next_dictation = |_: Duration| {
             waits += 1;
-            waits <= 2
+            waits <= 3
         };
         let seen = watch(&mut box_, "ask rupees", &FAST, &mut until_next_dictation);
         assert_eq!(seen.map(|(_, after)| after), Some("ask Rupesh".to_string()));
-        assert_eq!(box_.count, 2);
+        assert_eq!(box_.count, 3);
     }
 
     #[test]

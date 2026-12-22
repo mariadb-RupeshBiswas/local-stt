@@ -103,6 +103,8 @@ fn main() {
         "get_history",
         "clear_history",
         "delete_history",
+        "learned_words",
+        "forget_learned_word",
         "count_older_than",
         "get_insights",
         "reset_insights",

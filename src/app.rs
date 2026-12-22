@@ -289,6 +289,8 @@ pub fn run() -> Result<(), String> {
             crate::commands::get_history,
             crate::commands::clear_history,
             crate::commands::delete_history,
+            crate::commands::learned_words,
+            crate::commands::forget_learned_word,
             crate::commands::count_older_than,
             crate::commands::get_insights,
             crate::commands::reset_insights,
@@ -1455,6 +1457,8 @@ fn apply(
     let cfg = shared(app).config();
     match action {
         Action::StartRecording => {
+            // The next paste may land in the box being watched; it is not the user's fix.
+            crate::learn::interrupt();
             // At the key press, before the pill or a slow microphone can change what is in front.
             *lock(&shared(app).target_app) = if cfg.app_insights {
                 crate::focus::app_name()
@@ -1679,15 +1683,13 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
         edits: cfg.spoken_commands,
         send: cfg.press_enter_to_send,
     };
-    let result = result.map(|t| {
-        finish_transcript(
-            &t,
-            cfg.smart_format,
-            english_output(&cfg),
-            &cfg.word_replacements,
-            spoken,
-        )
-    });
+    let rules = if cfg.learn_from_fixes {
+        crate::learn::rules(&cfg.word_replacements)
+    } else {
+        cfg.word_replacements.clone()
+    };
+    let result = result
+        .map(|t| finish_transcript(&t, cfg.smart_format, english_output(&cfg), &rules, spoken));
     let (text, press_enter) = match result {
         Ok(Some(t)) => t,
         Ok(None) => {
@@ -1712,6 +1714,10 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
             return fail(app, copy_failed_label(saved), cfg.sounds);
         }
     };
+    // A message sent with "press enter" leaves nothing in the box to fix.
+    if cfg.learn_from_fixes && cfg.paste && done.pasted && !press_enter {
+        learn_after_paste(app, &text);
+    }
     record(&cfg, &model, &text, duration_ms, true);
     let _ = app.emit("history-changed", ());
     // Beside record(), not in it: insights keep counting when history is off.
@@ -1726,6 +1732,20 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
     );
     let _ = app.emit("insights-changed", ());
     show_paste_result(app, &cfg, done, salvaged);
+}
+
+// Watches the box the paste went into, and learns there while the setting stays on.
+fn learn_after_paste(app: &AppHandle, text: &str) {
+    let check = app.clone();
+    let still_on = move || shared(&check).config().learn_from_fixes;
+    let teach = app.clone();
+    let learned = move |found: &[crate::learn::fixes::Fix]| {
+        let own = shared(&teach).config().word_replacements;
+        if crate::learn::teach(found, &own) {
+            let _ = teach.emit("words-learned", ());
+        }
+    };
+    crate::learn::after_paste(text, still_on, learned);
 }
 
 /// How the paste went after the text reached the clipboard.

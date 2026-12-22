@@ -13,12 +13,20 @@ pub struct Fix {
 
 /// A fix swaps at most this many words for at most this many.
 pub const MAX_FIX_WORDS: usize = 3;
+// More fixes than this after one paste is an edit pass, not a few misheard words.
+const MAX_FIXES: usize = 3;
 // The changed middle of the text box is diffed only up to this many words; more is a rewrite.
 const MAX_DIFF_WORDS: usize = 400;
 
-// Smart quotes turn "don't" into two words; the pasted text has straight apostrophes.
+// Smart quotes become straight apostrophes like the pasted text has, and stray control characters (a NUL from a terminal) become spaces.
 fn normalize(text: &str) -> String {
-    text.replace(['\u{2018}', '\u{2019}'], "'")
+    text.chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' => '\'',
+            c if c.is_control() && !c.is_whitespace() => ' ',
+            c => c,
+        })
+        .collect()
 }
 
 // Words as byte ranges: runs between spaces without punctuation at either end, so "(Kubernetes)," is "Kubernetes".
@@ -153,7 +161,10 @@ fn touches(hunk: &Hunk, span: &Range<usize>) -> bool {
 fn spaced(text: &str, words: &[Range<usize>]) -> String {
     let first = words[0].start;
     let last = words[words.len() - 1].end;
-    text[first..last].split_whitespace().collect::<Vec<_>>().join(" ")
+    text[first..last]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // True at the start of the text, a line, a sentence, a quote or a list item.
@@ -172,6 +183,40 @@ fn starts_sentence(text: &str, at: usize) -> bool {
     true
 }
 
+// The pasted words in the old text, and the changes that touch them; None when the paste is not there or the diff is too big.
+fn changes_to_paste(
+    before_words: &[&str],
+    after_words: &[&str],
+    pasted_words: &[&str],
+) -> Option<(Range<usize>, Vec<Hunk>)> {
+    let start = find_words(before_words, pasted_words)?;
+    let span = start..start + pasted_words.len();
+    let hunks = diff(before_words, after_words)?;
+    let touching = hunks.into_iter().filter(|h| touches(h, &span)).collect();
+    Some((span, touching))
+}
+
+fn changed_words(hunks: &[Hunk]) -> usize {
+    hunks.iter().map(|h| h.old.len().max(h.new.len())).sum()
+}
+
+/// True while the box still holds the pasted words, fixed or not; a sent message, a placeholder or a rewrite does not.
+pub fn intact(before: &str, now: &str, pasted: &str) -> bool {
+    let (before, now, pasted) = (normalize(before), normalize(now), normalize(pasted));
+    let before_words = words_of(&before, &word_ranges(&before));
+    let now_words = words_of(&now, &word_ranges(&now));
+    let pasted_words = words_of(&pasted, &word_ranges(&pasted));
+    let Some((span, hunks)) = changes_to_paste(&before_words, &now_words, &pasted_words) else {
+        return false;
+    };
+    let deleted: usize = hunks
+        .iter()
+        .filter(|h| h.new.is_empty())
+        .map(|h| h.old.len())
+        .sum();
+    deleted < span.len() && changed_words(&hunks) <= MAX_FIX_WORDS.max(span.len() / 2)
+}
+
 /// The fixes inside the pasted words between the text box `before` and `after`; none when it looks like a rewrite.
 pub fn fixes(before: &str, after: &str, pasted: &str) -> Vec<Fix> {
     let (before, after, pasted) = (normalize(before), normalize(after), normalize(pasted));
@@ -180,24 +225,16 @@ pub fn fixes(before: &str, after: &str, pasted: &str) -> Vec<Fix> {
     let before_words = words_of(&before, &before_at);
     let after_words = words_of(&after, &after_at);
     let pasted_words = words_of(&pasted, &word_ranges(&pasted));
-    let Some(start) = find_words(&before_words, &pasted_words) else {
+    let Some((span, touching)) = changes_to_paste(&before_words, &after_words, &pasted_words)
+    else {
         return Vec::new();
     };
-    let span = start..start + pasted_words.len();
-    let Some(hunks) = diff(&before_words, &after_words) else {
-        return Vec::new();
-    };
-    let touching: Vec<&Hunk> = hunks.iter().filter(|h| touches(h, &span)).collect();
-    let changed: usize = touching
-        .iter()
-        .map(|h| h.old.len().max(h.new.len()))
-        .sum();
     // A short dictation may be wholly misheard; a longer one with a quarter changed was rewritten.
-    if changed > MAX_FIX_WORDS.max(pasted_words.len() / 4) {
+    if changed_words(&touching) > MAX_FIX_WORDS.max(pasted_words.len() / 4) {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for hunk in touching {
+    for hunk in &touching {
         let inside = span.start <= hunk.old.start && hunk.old.end <= span.end;
         let sized = (1..=MAX_FIX_WORDS).contains(&hunk.old.len())
             && (1..=MAX_FIX_WORDS).contains(&hunk.new.len());
@@ -212,6 +249,9 @@ pub fn fixes(before: &str, after: &str, pasted: &str) -> Vec<Fix> {
             fixed,
             sentence_start: starts_sentence(&after, from),
         });
+    }
+    if out.len() > MAX_FIXES {
+        return Vec::new();
     }
     out
 }
@@ -343,7 +383,11 @@ mod tests {
         let found = fixes(pasted, "GitHub is down", pasted);
         assert_eq!(found.len(), 1);
         assert!(found[0].sentence_start);
-        let found = fixes("so github is down", "so GitHub is down", "so github is down");
+        let found = fixes(
+            "so github is down",
+            "so GitHub is down",
+            "so github is down",
+        );
         assert_eq!(found, vec![fix("github", "GitHub")]);
     }
 
@@ -393,6 +437,43 @@ mod tests {
     }
 
     #[test]
+    fn more_than_three_fixes_after_one_paste_is_an_edit_pass() {
+        let lead = "the plan is fine ".repeat(9);
+        let pasted = format!("{lead}rupees and kat and jon and mery");
+        let three = format!("{lead}Rupesh and Kate and John and mery");
+        let four = format!("{lead}Rupesh and Kate and John and Mary");
+        assert_eq!(fixes(&pasted, &three, &pasted).len(), 3);
+        assert!(fixes(&pasted, &four, &pasted).is_empty());
+    }
+
+    #[test]
+    fn the_pasted_words_stay_intact_through_fixes_but_not_a_send_or_a_new_message() {
+        let pasted = "ask rupees about the plan";
+        assert!(intact(pasted, "ask Rupesh about the plan", pasted));
+        assert!(intact(
+            pasted,
+            "ask Rupesh about the plan today, thanks",
+            pasted
+        ));
+        assert!(!intact(pasted, "", pasted));
+        assert!(!intact(pasted, "Message #general", pasted));
+        assert!(!intact(
+            pasted,
+            "totally different words typed in here now",
+            pasted
+        ));
+        assert!(intact("ask rupees", "ask Rupesh", "ask rupees"));
+        assert!(!intact("ask rupees", "", "ask rupees"));
+    }
+
+    #[test]
+    fn a_nul_from_a_terminal_does_not_glue_words() {
+        let pasted = "I don't know";
+        assert!(shows("I\0don't know", "I don't know"));
+        assert!(fixes("I\0don't know", "I\0don't now", pasted).len() <= 1);
+    }
+
+    #[test]
     fn nothing_is_found_when_the_paste_never_landed() {
         assert!(fixes("other text", "other texts", "hello world").is_empty());
         assert!(!shows("other text", "hello world"));
@@ -417,7 +498,13 @@ mod tests {
         let long = "word ".repeat(5_000);
         let changed = long.replacen("word", "ward", 1);
         assert!(fixes(&long, &changed, "word word").len() <= 1);
-        for text in ["", "'", "''' '' '", "\u{1F600} \u{2019}x\u{2019}", "a\u{0301}b c"] {
+        for text in [
+            "",
+            "'",
+            "''' '' '",
+            "\u{1F600} \u{2019}x\u{2019}",
+            "a\u{0301}b c",
+        ] {
             let _ = fixes(text, "x", text);
             let _ = fixes("x", text, "x");
             let _ = sounds_alike(text, "x");
