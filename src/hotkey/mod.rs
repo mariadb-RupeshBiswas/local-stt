@@ -310,7 +310,9 @@ pub(crate) fn dispatch(
         let events = guard.feed_all(state);
         let swallow = match event_key {
             Some(k) => {
-                guard.swallows(k, &state.modifiers) || guard.swallows_escape(k, state.escape)
+                guard.swallows(k, &state.modifiers)
+                    // Esc with modifiers (Force Quit, Task Manager) always reaches the system.
+                    || guard.swallows_escape(k, state.escape && state.modifiers.is_empty())
             }
             None => {
                 // A reset or modifier change with Esc up means a lost key-up must not linger.

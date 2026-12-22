@@ -1846,14 +1846,12 @@ fn unpasted_label(elevated_target: bool, salvaged: bool, windows: bool) -> &'sta
     }
 }
 
-// Digital silence or near it: a muted or dead microphone, not a quiet room (rms 0.00025).
-const HEARD_LEVEL: f32 = 0.001;
 const NO_SOUND_MS: u64 = 1_500;
 const MIC_WARNING_SHOW_MS: u64 = 2_500;
 
-/// `level` is the recorder's meter: rms times its gain, capped at 1.
+/// `level` is the recorder's meter: rms times its gain, capped at 1. Only exact digital zeros mean a dead microphone; a quiet room never reads 0.
 fn heard_sound(level: f32) -> bool {
-    level >= HEARD_LEVEL
+    level > 0.0
 }
 
 fn mic_warning_due(open_for_ms: u64, opened: bool, heard: bool, warned: bool) -> bool {
@@ -2599,7 +2597,10 @@ mod tests {
     #[test]
     fn only_digital_silence_counts_as_no_sound() {
         assert!(!heard_sound(0.0));
-        assert!(!heard_sound(0.0005));
+        assert!(
+            heard_sound(0.0005),
+            "a very quiet room is still a live microphone"
+        );
         assert!(
             heard_sound(0.01),
             "room noise at rms 0.0025 is a live microphone"

@@ -3445,7 +3445,7 @@
         stat(best, isNum(y.bestDayWords) ? "Best day, " + num(y.bestDayWords) + " words" : "Best day"),
         stat(duration(y.minutesSaved), "Time saved")
       ];
-      if (appsOn) cells.push(stat(typeof y.topApp === "string" && y.topApp ? y.topApp : "-", "Top app"));
+      if (appsOn) cells.push(stat(typeof y.topApp === "string" && y.topApp ? y.topApp : "-", "Top app, all time"));
       return h("div", { class: "card ins-card year-card" },
         h("div", { class: "stats stats-4" },
           stat(num(y.words), "Words"),

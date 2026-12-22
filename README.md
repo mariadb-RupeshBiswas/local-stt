@@ -173,7 +173,7 @@ The **Insights** tab shows how dictation is going, kindly and privately:
 - **Workday streak**: days in a row with at least one dictation, Monday to Friday only. Weekends never count and never break it.
 - **Streak freezes**: you start with 5. A missed workday spends one by itself, and every 10 active workdays earns one more (10 at most). When none are left the streak starts again; your longest streak is kept.
 - **Words and speed**: words today, this week and in all, words per minute, and an estimate of the time saved against typing at 40 words a minute.
-- **Your year in words** (1 December to 31 January, for the year that is ending): words, dictations, active days, best month, best day, longest streak, time saved, your top app when App insights is on, and a bar for each month. Built from the daily counts Insights already keeps; nothing new is stored.
+- **Your year in words** (1 December to 31 January, for the year that is ending): words, dictations, active days, best month, best day, longest streak, time saved, your top app (all time, as app counts carry no dates) when App insights is on, and a bar for each month. Built from the daily counts Insights already keeps; nothing new is stored.
 - **This month**: words, active days, your best day, speed, time saved, and the change against last month.
 - **Every day**: a calendar of the last 26 weeks, one square per day, shaded by words.
 - **When you dictate**: words by hour of the day.

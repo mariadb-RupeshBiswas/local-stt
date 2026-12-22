@@ -635,10 +635,11 @@ pub(crate) fn run(
         }
         // Muted audio is replaced after echo cancellation (which still needs the real microphone) and before anything can hear it.
         for (ch, audio) in channels.iter().zip(drained.iter_mut()) {
-            silence_if_muted(ch.speaker, audio);
+            // Stamped before muting: a muted user still talking on the call is not a quiet call.
             if is_sound(audio) {
                 LAST_SOUND[side(ch.speaker)].store(app::now_ms(), Ordering::Relaxed);
             }
+            silence_if_muted(ch.speaker, audio);
         }
         for (ch, audio) in channels.iter_mut().zip(drained) {
             let elapsed = ch.opened.elapsed().as_millis() as u64;
