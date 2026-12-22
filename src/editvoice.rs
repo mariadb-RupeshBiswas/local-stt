@@ -23,6 +23,7 @@ const SYSTEM: &str = "Rewrite TEXT following INSTRUCTION. Output only the rewrit
 
 const NO_MODEL: &str = "Download a summary model in the Model tab";
 const NO_INSTRUCTION: &str = "No instruction heard";
+const SUMMARY_BUSY: &str = "A note summary is running. Try again soon";
 const DONE: &str = "Rewritten";
 
 /// The edit shortcut's microphone and rewrite, owned by the hotkey controller.
@@ -163,20 +164,33 @@ fn ready(s: &Shared) -> Result<SummaryModelId, (&'static str, &'static str)> {
     let cfg = s.config();
     let fits = summary::evaluate(&s.hardware, &paths::models_dir());
     let model = summary::pick(&fits, cfg.summary_model).ok_or(("no summary model", NO_MODEL))?;
+    if lock(&s.summarizing).is_some() {
+        return Err(("a note summary is running", SUMMARY_BUSY));
+    }
     if !hotkey::accessibility_ok(false) {
         return Err((
             "Accessibility not allowed",
             "Allow Accessibility to edit text",
         ));
     }
-    // Ctrl+C in a Windows terminal stops the running program instead of copying.
+    terminal_check()?;
+    Ok(model)
+}
+
+// Ctrl+C in a Windows terminal stops the running program instead of copying.
+fn terminal_check() -> Result<(), (&'static str, &'static str)> {
     if cfg!(windows) && crate::focus::app_name().is_some_and(|exe| is_terminal(&exe)) {
         return Err((
             "terminal in front",
             "Edit selection does not work in terminals",
         ));
     }
-    Ok(model)
+    Ok(())
+}
+
+/// True for the id an edit puts in the summary slot, so the UI never shows it as a note.
+pub fn holds_slot(id: &str) -> bool {
+    id == SLOT_ID
 }
 
 fn level_meter(app: &AppHandle) -> Box<dyn Fn(f32) + Send + 'static> {
@@ -284,6 +298,11 @@ fn copy_selection() -> Result<String, &'static str> {
         diag::log("edit selection: clipboard write failed");
         return Err("Clipboard busy. Try again");
     }
+    // Checked again here: the user may have switched apps while speaking.
+    if let Err((why, pill)) = terminal_check() {
+        diag::log(&format!("edit selection: refused ({why})"));
+        return Err(pill);
+    }
     match output::send_copy() {
         Ok(()) => {}
         Err(output::PasteError::ElevatedTarget) => {
@@ -322,7 +341,7 @@ fn rewrite_guarded(
 ) -> Result<String, &'static str> {
     if !summary::run::claim_slot(&s.summarizing, SLOT_ID, &|| engine::abort_llm(false)) {
         diag::log("edit selection: refused (a note summary is running)");
-        return Err("A note summary is running. Try again soon");
+        return Err(SUMMARY_BUSY);
     }
     let done = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -358,6 +377,10 @@ fn rewrite_guarded(
         Err(e) if e == "stopped" => {
             diag::log("edit selection: rewrite stopped");
             Err("Rewrite stopped")
+        }
+        Err(e) if e.contains("too long") => {
+            diag::log(&format!("edit selection: rewrite failed: {e}"));
+            Err("Too long for the model. Select less")
         }
         Err(e) => {
             diag::log(&format!("edit selection: rewrite failed: {e}"));

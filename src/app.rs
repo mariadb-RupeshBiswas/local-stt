@@ -1196,11 +1196,13 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     edit.press(&app, held, machine.is_idle() && !mic_test, now);
                     shared(&app)
                         .dictating
-                        .store(edit.listening(), Ordering::SeqCst);
+                        .store(recorder.is_some() || edit.listening(), Ordering::SeqCst);
                 }
                 Ok(Msg::Hotkey(HotkeyEvent::EditReleased)) => {
                     edit.release(&app);
-                    shared(&app).dictating.store(false, Ordering::SeqCst);
+                    shared(&app)
+                        .dictating
+                        .store(recorder.is_some(), Ordering::SeqCst);
                 }
                 Ok(Msg::Hotkey(ev)) => {
                     let input = match ev {

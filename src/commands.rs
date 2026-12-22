@@ -52,7 +52,8 @@ pub async fn get_state(app: AppHandle, state: State<'_, Arc<Shared>>) -> Result<
         "downloading": *lock(&state.downloading),
         "summaryModels": crate::summary::evaluate(&state.hardware, &paths::models_dir()),
         "summaryDownloading": *lock(&state.summary_downloading),
-        "summarizing": lock(&state.summarizing).clone(),
+        // An edit holds the same slot, but only a note id means a note is being summarized.
+        "summarizing": lock(&state.summarizing).clone().filter(|id| !crate::editvoice::holds_slot(id)),
         "autostartEnabled": autostart::is_enabled(),
         "livePaused": state.previews_paused.load(std::sync::atomic::Ordering::SeqCst),
     }))
