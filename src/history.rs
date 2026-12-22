@@ -85,6 +85,47 @@ pub fn delete(path: &Path, ids: &HashSet<u64>) -> std::io::Result<usize> {
     Ok(removed)
 }
 
+// Raw lines again, so a line this build cannot read is never dropped for its age.
+fn split_expired(bytes: &[u8], cutoff_ms: u64) -> (Vec<u8>, usize) {
+    let mut kept = Vec::with_capacity(bytes.len());
+    let mut removed = 0;
+    for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let old = serde_json::from_slice::<Stamp>(line)
+            .is_ok_and(|s| crate::config::is_expired(s.ts_ms, cutoff_ms));
+        if old {
+            removed += 1;
+        } else {
+            kept.extend_from_slice(line);
+            kept.push(b'\n');
+        }
+    }
+    (kept, removed)
+}
+
+fn read_all(path: &Path) -> std::io::Result<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// How many entries are older than the cutoff, for the confirmation before auto-delete is turned on.
+pub fn count_older_than(path: &Path, cutoff_ms: u64) -> std::io::Result<usize> {
+    let _guard = file_lock();
+    Ok(split_expired(&read_all(path)?, cutoff_ms).1)
+}
+
+/// Removes the entries older than the cutoff and returns how many went.
+pub fn purge_older_than(path: &Path, cutoff_ms: u64) -> std::io::Result<usize> {
+    let _guard = file_lock();
+    let (kept, removed) = split_expired(&read_all(path)?, cutoff_ms);
+    if removed > 0 {
+        replace(path, &kept)?;
+    }
+    Ok(removed)
+}
+
 fn trim_if_large(path: &Path, max_bytes: u64, keep: usize) -> std::io::Result<()> {
     if std::fs::metadata(path)?.len() <= max_bytes {
         return Ok(());
@@ -105,19 +146,25 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     tmp_name.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp_name);
     let _ = std::fs::remove_file(&tmp);
-    let mut file = crate::config::private_options()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)?;
+    let written = write_synced(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
     Ok(())
+}
+
+fn write_synced(tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = crate::config::private_options()
+        .write(true)
+        .create_new(true)
+        .open(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 fn append_line(path: &Path, e: &Entry) -> std::io::Result<()> {
@@ -311,6 +358,40 @@ mod tests {
     #[test]
     fn delete_on_missing_file_is_zero() {
         assert_eq!(delete(&tmp("del-none"), &HashSet::from([1])).unwrap(), 0);
+    }
+    #[test]
+    fn purge_drops_only_entries_older_than_the_cutoff() {
+        let p = tmp("purge");
+        let _ = clear(&p);
+        for ts in [100, 200, 300] {
+            append(&p, &e(ts, "x")).unwrap();
+        }
+        assert_eq!(count_older_than(&p, 250).unwrap(), 2);
+        assert_eq!(purge_older_than(&p, 250).unwrap(), 2);
+        let left = read_newest_first(&p, 10).unwrap();
+        assert_eq!(left.iter().map(|x| x.ts_ms).collect::<Vec<_>>(), vec![300]);
+        assert_eq!(purge_older_than(&p, 250).unwrap(), 0);
+    }
+    #[test]
+    fn purge_keeps_unreadable_lines_and_handles_a_missing_file() {
+        let p = tmp("purge-keep");
+        let _ = clear(&p);
+        std::fs::write(
+            &p,
+            "{\"torn\n{\"ts_ms\":5,\"text\":\"old\",\"duration_ms\":1,\"model\":\"m\",\"ok\":true}\n",
+        )
+        .unwrap();
+        assert_eq!(purge_older_than(&p, 100).unwrap(), 1);
+        assert!(std::fs::read_to_string(&p).unwrap().contains("{\"torn"));
+        assert_eq!(purge_older_than(&tmp("purge-none"), 100).unwrap(), 0);
+    }
+    #[test]
+    fn replace_leaves_no_temp_file_behind() {
+        let p = tmp("replace");
+        replace(&p, b"one").unwrap();
+        replace(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert!(!p.with_extension("jsonl.tmp").exists());
     }
     #[cfg(unix)]
     #[test]

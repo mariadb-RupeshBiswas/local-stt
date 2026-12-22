@@ -2,7 +2,7 @@
 
 use crate::audio::{resample_linear, to_mono};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, I24, U24};
+use cpal::{ErrorKind, FromSample, InterfaceType, SampleFormat, SizedSample, I24, U24};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -204,7 +204,7 @@ fn open(
     let mut output_id = None;
     let (device, supported) = match source {
         Source::Mic(name) => {
-            let device = pick_input(&host, name.as_deref())?;
+            let device = pick_input(&host, name.as_deref(), builtin_wanted(name.is_some()))?;
             let supported = device.default_input_config().map_err(describe)?;
             (device, supported)
         }
@@ -270,12 +270,68 @@ fn output_changed(opened: Option<&str>, now: Option<&str>) -> bool {
     matches!((opened, now), (Some(a), Some(b)) if a != b)
 }
 
+// Only the system default can be swapped; a microphone the user named is always the one used.
+fn builtin_wanted(named: bool) -> bool {
+    let setting = crate::config::peek(&crate::paths::config_path(), "builtin_microphone");
+    !named && setting.and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    BuiltIn,
+    Bluetooth,
+    Other,
+}
+
+// Windows reports the connection; macOS names it only in the device id ("BuiltInMicrophoneDevice").
+fn link_of(interface: InterfaceType, id: &str) -> Link {
+    match interface {
+        InterfaceType::BuiltIn => Link::BuiltIn,
+        InterfaceType::Bluetooth => Link::Bluetooth,
+        _ if id.to_lowercase().contains("builtin") => Link::BuiltIn,
+        _ => Link::Other,
+    }
+}
+
+// The default input when it is built in, else the first built-in one; None leaves the default alone.
+fn builtin_index(inputs: &[(Link, bool)]) -> Option<usize> {
+    let builtin = |(link, _): &(Link, bool)| *link == Link::BuiltIn;
+    let default = inputs.iter().position(|i| builtin(i) && i.1);
+    default.or_else(|| inputs.iter().position(builtin))
+}
+
+fn builtin_input(host: &cpal::Host) -> Option<cpal::Device> {
+    let default_id = host.default_input_device().and_then(|d| device_key(&d));
+    let mut devices = Vec::new();
+    let mut inputs = Vec::new();
+    for device in host.input_devices().ok()? {
+        let interface = device
+            .description()
+            .map_or(InterfaceType::Unknown, |d| d.interface_type());
+        let id = device_key(&device);
+        let is_default = id.is_some() && id == default_id;
+        inputs.push((link_of(interface, id.as_deref().unwrap_or("")), is_default));
+        devices.push(device);
+    }
+    let found = builtin_index(&inputs)?;
+    Some(devices.swap_remove(found))
+}
+
 // An unknown or unplugged device name falls back to the system default.
 // A chosen microphone that is gone is an error, never a silent switch to another mic.
-fn pick_input(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
+fn pick_input(
+    host: &cpal::Host,
+    name: Option<&str>,
+    prefer_builtin: bool,
+) -> Result<cpal::Device, String> {
     let Some(wanted) = name else {
-        return host
-            .default_input_device()
+        let builtin = if prefer_builtin {
+            builtin_input(host)
+        } else {
+            None
+        };
+        return builtin
+            .or_else(|| host.default_input_device())
             .ok_or_else(|| "No microphone found".to_string());
     };
     if let Ok(devices) = host.input_devices() {
@@ -427,5 +483,60 @@ mod tests {
         let rec = finish(Vec::new(), 1, 44_100);
         assert_eq!(rec.duration_ms, 0);
         assert!(rec.samples_16k.is_empty());
+    }
+
+    #[test]
+    fn the_connection_comes_from_the_kind_or_a_built_in_device_id() {
+        assert_eq!(link_of(InterfaceType::BuiltIn, "x"), Link::BuiltIn);
+        assert_eq!(link_of(InterfaceType::Bluetooth, "x"), Link::Bluetooth);
+        assert_eq!(
+            link_of(InterfaceType::Unknown, "BuiltInMicrophoneDevice"),
+            Link::BuiltIn
+        );
+        assert_eq!(
+            link_of(InterfaceType::Unknown, "AA-BB-CC-DD-EE-FF:input"),
+            Link::Other
+        );
+        assert_eq!(link_of(InterfaceType::Usb, "usb-mic"), Link::Other);
+        assert_eq!(
+            link_of(InterfaceType::Bluetooth, "BuiltIn"),
+            Link::Bluetooth
+        );
+    }
+
+    #[test]
+    fn the_built_in_microphone_is_picked_over_a_bluetooth_default() {
+        let inputs = [
+            (Link::Bluetooth, true),
+            (Link::BuiltIn, false),
+            (Link::Other, false),
+        ];
+        assert_eq!(builtin_index(&inputs), Some(1));
+        let two = [
+            (Link::BuiltIn, false),
+            (Link::Other, true),
+            (Link::BuiltIn, true),
+        ];
+        assert_eq!(builtin_index(&two), Some(2), "a built-in default wins");
+        let first = [
+            (Link::Other, true),
+            (Link::BuiltIn, false),
+            (Link::BuiltIn, false),
+        ];
+        assert_eq!(builtin_index(&first), Some(1));
+    }
+
+    #[test]
+    fn no_built_in_microphone_leaves_the_default_alone() {
+        assert_eq!(
+            builtin_index(&[(Link::Bluetooth, true), (Link::Other, false)]),
+            None
+        );
+        assert_eq!(builtin_index(&[]), None);
+    }
+
+    #[test]
+    fn a_named_microphone_is_never_swapped_for_the_built_in_one() {
+        assert!(!builtin_wanted(true));
     }
 }
