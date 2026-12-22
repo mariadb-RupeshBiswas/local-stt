@@ -11,6 +11,7 @@ pub enum ModelId {
     Small,
     Medium,
     LargeV3,
+    LargeV3Turbo,
 }
 
 pub struct ModelInfo {
@@ -23,9 +24,11 @@ pub struct ModelInfo {
     pub min_free_disk_gb: f64,
     pub needs_gpu: bool,
     pub min_threads_without_gpu: u32,
+    /// Turbo was fine-tuned on transcription only, so it does not translate to English.
+    pub translates: bool,
 }
 
-pub const CATALOG: [ModelInfo; 4] = [
+pub const CATALOG: [ModelInfo; 5] = [
     ModelInfo {
         id: ModelId::Base,
         label: "Whisper Base",
@@ -36,6 +39,7 @@ pub const CATALOG: [ModelInfo; 4] = [
         min_free_disk_gb: 0.2,
         needs_gpu: false,
         min_threads_without_gpu: 1,
+        translates: true,
     },
     ModelInfo {
         id: ModelId::Small,
@@ -47,6 +51,7 @@ pub const CATALOG: [ModelInfo; 4] = [
         min_free_disk_gb: 0.5,
         needs_gpu: false,
         min_threads_without_gpu: 1,
+        translates: true,
     },
     ModelInfo {
         id: ModelId::Medium,
@@ -58,6 +63,7 @@ pub const CATALOG: [ModelInfo; 4] = [
         min_free_disk_gb: 1.5,
         needs_gpu: false,
         min_threads_without_gpu: 8,
+        translates: true,
     },
     ModelInfo {
         id: ModelId::LargeV3,
@@ -69,6 +75,20 @@ pub const CATALOG: [ModelInfo; 4] = [
         min_free_disk_gb: 2.5,
         needs_gpu: true,
         min_threads_without_gpu: u32::MAX,
+        translates: true,
+    },
+    // Last so the tests' indexes hold; its memory need follows Large v3, which it is cut from.
+    ModelInfo {
+        id: ModelId::LargeV3Turbo,
+        label: "Whisper Large v3 Turbo",
+        file: "ggml-large-v3-turbo-q5_0.bin",
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        size_bytes: 574_041_195,
+        min_ram_gb: 16,
+        min_free_disk_gb: 1.5,
+        needs_gpu: true,
+        min_threads_without_gpu: u32::MAX,
+        translates: false,
     },
 ];
 
@@ -81,6 +101,7 @@ pub struct Fit {
     pub recommended: bool,
     pub downloaded: bool,
     pub sha256: &'static str,
+    pub translates: bool,
     pub reasons: Vec<String>,
 }
 
@@ -90,6 +111,7 @@ pub fn info(id: ModelId) -> &'static ModelInfo {
         ModelId::Small => &CATALOG[1],
         ModelId::Medium => &CATALOG[2],
         ModelId::LargeV3 => &CATALOG[3],
+        ModelId::LargeV3Turbo => &CATALOG[4],
     }
 }
 
@@ -184,15 +206,17 @@ pub fn evaluate(hw: &Hardware, models_dir: &Path) -> Vec<Fit> {
             recommended: false,
             downloaded,
             sha256: m.sha256,
+            translates: m.translates,
             reasons,
         });
     }
-    // Catalog is ordered small to large, so the last supported model under the cap is the pick.
+    // Catalog runs small to large before Turbo, so the last supported model under the cap is the pick.
+    // Turbo is never the pick: Large v3 fits the same machines, and Turbo cannot translate.
     let cap = speed_cap(hw);
     if let Some(best) = fits
         .iter_mut()
         .rev()
-        .find(|f| f.supported && cap.is_none_or(|c| position(f.id) <= position(c)))
+        .find(|f| f.supported && f.translates && cap.is_none_or(|c| position(f.id) <= position(c)))
     {
         best.recommended = true;
     }
@@ -359,7 +383,7 @@ mod tests {
         let f = fits(&hw(Some(24), 12, true, Some(400.0)));
         assert_eq!(
             f.iter().map(|x| x.size_mb).collect::<Vec<_>>(),
-            vec![56, 181, 514, 1031]
+            vec![56, 181, 514, 1031, 547]
         );
     }
     #[test]
@@ -388,5 +412,25 @@ mod tests {
     fn a_gpu_still_gets_the_largest_supported() {
         let f = fits(&hw(Some(16), 4, true, Some(400.0)));
         assert!(f[3].supported && f[3].recommended);
+    }
+    #[test]
+    fn turbo_follows_large_v3_fit_but_is_never_recommended() {
+        let f = fits(&hw(Some(24), 12, true, Some(400.0)));
+        assert!(f[4].id == ModelId::LargeV3Turbo && f[4].supported && !f[4].recommended);
+        assert!(!f[4].translates && f.iter().take(4).all(|x| x.translates));
+        let small = fits(&hw(Some(8), 12, true, Some(400.0)));
+        assert!(!small[4].supported && small[4].reasons.iter().any(|r| r.contains("16 GB RAM")));
+        let mut win = hw(Some(32), 4, true, Some(400.0));
+        win.os = "Windows".into();
+        assert!(fits(&win)[4]
+            .reasons
+            .iter()
+            .any(|r| r.contains("not yet on Windows")));
+    }
+    #[test]
+    fn turbo_alone_on_a_tight_disk_is_still_not_recommended() {
+        let f = fits(&hw(Some(24), 12, true, Some(2.0)));
+        assert!(!f[3].supported && f[4].supported && !f[4].recommended);
+        assert!(f[2].recommended);
     }
 }

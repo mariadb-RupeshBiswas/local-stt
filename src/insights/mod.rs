@@ -2,6 +2,7 @@
 
 pub mod streak;
 pub mod words;
+pub mod year;
 
 use crate::localtime::{Day, LocalNow};
 use serde::{Deserialize, Serialize};
@@ -286,6 +287,8 @@ pub struct View {
     pub calendar: Vec<CalendarDay>,
     /// Top apps by words dictated; null when app insights are off.
     pub apps: Option<Vec<AppCount>>,
+    /// The year that is ending, from 1 Dec to 31 Jan; null the rest of the year.
+    pub year: Option<year::Year>,
 }
 
 #[derive(Debug, Serialize)]
@@ -593,6 +596,7 @@ fn build_view(store: &Store, today: Day, word_insights: bool, app_insights: bool
         month: month_view(store, today),
         calendar: calendar(store, today),
         apps: app_insights.then(|| top_apps(store)),
+        year: year::recap(store, today, app_insights),
     }
 }
 
@@ -776,7 +780,8 @@ mod tests {
                 "today",
                 "totals",
                 "week",
-                "words"
+                "words",
+                "year"
             ]
         );
         assert_eq!(
@@ -823,6 +828,31 @@ mod tests {
         );
         assert_eq!(keys(&v["calendar"][0]), ["date", "words"]);
         assert_eq!(keys(&v["apps"][0]), ["name", "words"]);
+        assert!(v["year"].is_null(), "October has no year recap");
+        let december = day(2026, 12, 7);
+        record(&at(december, 9), "Year end notes", 3_000, false, None);
+        let v = serde_json::to_value(view(&at(december, 9), true, true)).unwrap();
+        assert_eq!(
+            keys(&v["year"]),
+            [
+                "activeDays",
+                "bestDay",
+                "bestDayWords",
+                "bestMonth",
+                "bestMonthWords",
+                "dictations",
+                "longestStreak",
+                "minutesSaved",
+                "months",
+                "topApp",
+                "words",
+                "year"
+            ]
+        );
+        assert_eq!(v["year"]["year"], 2026);
+        assert_eq!(v["year"]["months"].as_array().unwrap().len(), 12);
+        assert!(v["year"]["months"][0].is_null() && v["year"]["months"][9].is_u64());
+        assert_eq!(v["year"]["topApp"], "Safari");
     }
 
     #[test]

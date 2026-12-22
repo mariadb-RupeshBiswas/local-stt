@@ -6,6 +6,16 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Insights "Your 2026 in words": from 1 December to 31 January, a recap of the year that is ending
+  (words, dictations, active days, best month, best day, longest streak, time saved, top app when
+  App insights is on) with a bar per month. Built from the counts Insights already keeps.
+- Whisper Large v3 Turbo (547 MB): OpenAI's faster cut of Large v3, with a small loss in accuracy
+  and the same 16 GB RAM and GPU needs. It transcribes but does not translate, so it is never Recommended and,
+  with English output on, the Model tab marks it "Not for translation". Also
+  `local-stt fetch-model large-v3-turbo`; the provenance check rebuilds it from OpenAI's checkpoint.
+
 ## [0.16.0] - 2026-12-21
 
 ### Added
