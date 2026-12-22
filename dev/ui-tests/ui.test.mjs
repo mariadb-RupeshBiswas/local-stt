@@ -636,7 +636,7 @@ for (const dark of [false, true]) {
   await page.goto("file://" + ROOT + "/ui/toast.html");
   await page.evaluate(() => {
     window.__calls = [];
-    const fake = { core: { invoke: (cmd) => { window.__calls.push(cmd); return Promise.resolve(); } } };
+    const fake = { core: { invoke: (cmd, args) => { window.__calls.push(cmd); window.__args = Object.assign(window.__args || {}, { [cmd]: args }); return Promise.resolve(); } } };
     document.body.textContent = "";
     window.__toast = window.mountToast(document.body, fake);
     window.__toast.show({ kind: "ended", reason: "released", call: "Zoom", noteId: "n1", showMs: 5000, solid: true });
@@ -653,10 +653,10 @@ for (const dark of [false, true]) {
   check("the ended toast fits its 360 px window with the title whole", !fit.overflow && !fit.cut && fit.right <= fit.width, fit);
   await page.getByRole("button", { name: "Keep recording" }).click();
   check("Keep recording only puts the toast away", (await page.evaluate(() => window.__calls.join(","))) === "toast_dismiss" && (await page.locator(".toast").isHidden()));
-  await page.evaluate(() => { window.__calls = []; window.__toast.show({ kind: "ended", reason: "quiet", call: null, showMs: 5000 }); });
+  await page.evaluate(() => { window.__calls = []; window.__toast.show({ kind: "ended", reason: "quiet", call: null, noteId: "n2", showMs: 5000 }); });
   check("a quiet call says All quiet", (await page.locator(".toast-title").textContent()) === "All quiet");
   await page.getByRole("button", { name: "Stop note" }).click();
-  check("Stop note stops the note and puts the toast away", (await page.evaluate(() => window.__calls.join(","))) === "stop_note,toast_dismiss" && (await page.locator(".toast").isHidden()));
+  check("Stop note stops the note it was shown for and puts the toast away", (await page.evaluate(() => window.__calls.join(","))) === "toast_stop_note,toast_dismiss" && (await page.evaluate(() => window.__args.toast_stop_note && window.__args.toast_stop_note.id)) === "n2" && (await page.locator(".toast").isHidden()));
   await page.evaluate(() => { window.__calls = []; window.__toast.show({ kind: "ended", reason: "released", showMs: 300 }); });
   await page.waitForTimeout(500);
   check("an ignored ended toast goes away and never stops the note", (await page.evaluate(() => window.__calls.join(","))) === "toast_dismiss");

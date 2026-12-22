@@ -676,6 +676,16 @@ pub fn request_screen_access() -> bool {
     crate::notes::callnames::ask_screen_access()
 }
 
+/// The ended prompt's Stop note: stops only the note it was shown for, never a newer one.
+#[tauri::command]
+pub fn toast_stop_note(app: AppHandle, id: String) -> Result<(), String> {
+    crate::meeting::toast::hide(&app);
+    match crate::notes::session::active(&app) {
+        Some((running, _)) if running == id => crate::notes::session::stop(&app),
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub fn toast_dismiss(app: AppHandle) {
     crate::meeting::toast::hide(&app);

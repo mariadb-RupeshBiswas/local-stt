@@ -159,6 +159,11 @@ pub fn watch(app: AppHandle) {
             }
             if let Some((id, _)) = &note {
                 if ended_note.as_deref() != Some(id.as_str()) {
+                    // A prompt left from the previous note must not offer to stop this one.
+                    if shown == Shown::Ended {
+                        hide(&app);
+                        shown = Shown::Nothing;
+                    }
                     ended.reset();
                     ended_note = Some(id.clone());
                     last_call = None;

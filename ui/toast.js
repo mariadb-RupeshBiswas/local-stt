@@ -39,12 +39,16 @@
       box.hidden = true;
     }
 
+    // the note an ended prompt belongs to; Stop note stops that note only
+    var noteId = "";
+
     function away() {
       stop();
       invoke("toast_dismiss").catch(function () {});
     }
 
     function show(payload) {
+      noteId = payload && typeof payload.noteId === "string" ? payload.noteId : "";
       var call = payload && typeof payload.call === "string" ? payload.call : "";
       var ended = !!(payload && payload.kind === "ended");
       // the call name stays out of the ended prompt: two buttons leave no room for it
@@ -82,7 +86,7 @@
     // never stops on its own: only this click stops the note
     stopNote.addEventListener("click", function () {
       stop();
-      invoke("stop_note").catch(function () {});
+      invoke("toast_stop_note", { id: noteId }).catch(function () {});
       invoke("toast_dismiss").catch(function () {});
     });
     keep.addEventListener("click", away);

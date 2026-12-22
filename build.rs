@@ -114,6 +114,7 @@ fn main() {
         "start_note",
         "toast_start_note",
         "toast_dismiss",
+        "toast_stop_note",
         "request_screen_access",
         "stop_note",
         "set_note_mic_muted",
