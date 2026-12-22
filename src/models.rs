@@ -210,8 +210,7 @@ pub fn evaluate(hw: &Hardware, models_dir: &Path) -> Vec<Fit> {
             reasons,
         });
     }
-    // Catalog runs small to large before Turbo, so the last supported model under the cap is the pick.
-    // Turbo is never the pick: Large v3 fits the same machines, and Turbo cannot translate.
+    // Last supported model under the cap wins; Turbo is skipped since it cannot translate.
     let cap = speed_cap(hw);
     if let Some(best) = fits
         .iter_mut()
@@ -426,6 +425,13 @@ mod tests {
             .reasons
             .iter()
             .any(|r| r.contains("not yet on Windows")));
+    }
+    #[test]
+    fn turbo_id_is_large_v3_turbo_on_the_wire() {
+        let id = serde_json::to_value(ModelId::LargeV3Turbo).unwrap();
+        assert_eq!(id, "large-v3-turbo");
+        let back: ModelId = serde_json::from_value(id).unwrap();
+        assert_eq!(back, ModelId::LargeV3Turbo);
     }
     #[test]
     fn turbo_alone_on_a_tight_disk_is_still_not_recommended() {

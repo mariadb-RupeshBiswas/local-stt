@@ -1701,6 +1701,14 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 {
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=year&topapp=long&h=2400", { tall: true });
+  const cell = page.locator(".year-card .stat", { has: page.locator(".stat-label", { hasText: "Top app" }) });
+  const fit = await cell.evaluate((c) => { const v = c.querySelector(".stat-value"); return { ellipsis: getComputedStyle(v).textOverflow, inside: c.getBoundingClientRect().right <= c.closest(".year-card").getBoundingClientRect().right }; });
+  check("a long top app name is cut with an ellipsis inside the card", fit.ellipsis === "ellipsis" && fit.inside, fit);
+  check("no page errors (insights year, long app)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
   const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=yearpartial&h=2400", { tall: true });
   const card = page.locator(".year-card");
   const bars = card.locator(".ymonths .hour");

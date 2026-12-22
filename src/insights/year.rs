@@ -78,6 +78,8 @@ pub(super) fn recap(store: &Store, today: Day, app_insights: bool) -> Option<Yea
     let active = |d: Day| d >= start && d <= end && store.active(d);
     streak::advance(&mut replay, &active, end);
     let replay = streak::with_today(&replay, active(end), end);
+    // The replay's fresh freezes can bridge a gap the real streak did not, so it never beats all-time.
+    let all_time = streak::with_today(&store.streak, store.active(today), today).longest;
 
     let top_app = if app_insights {
         top_apps(store).into_iter().next().map(|a| a.name)
@@ -93,7 +95,7 @@ pub(super) fn recap(store: &Store, today: Day, app_insights: bool) -> Option<Yea
         best_month_words: best_month.map(|(_, w)| w),
         best_day: best_day.map(|(d, _)| d),
         best_day_words: best_day.map(|(_, w)| w),
-        longest_streak: Some(replay.longest),
+        longest_streak: Some(replay.longest.min(all_time)),
         minutes_saved: Some(minutes_saved(words, ms)),
         top_app,
         months,
@@ -127,6 +129,7 @@ mod tests {
             );
         }
         store.streak.first_day = rows.iter().map(|r| r.0).min();
+        store.streak.longest = u32::MAX;
         store
     }
 
@@ -215,6 +218,22 @@ mod tests {
                 .longest_streak,
             Some(4)
         );
+    }
+
+    #[test]
+    fn the_year_streak_never_beats_the_all_time_longest() {
+        // 2026-06-01 to 03 and 06-09 to 10 are workdays; fresh freezes would bridge the gap to 5.
+        let mut store = store_with(&[
+            (day(2025, 11, 3), 10, 6_000),
+            (day(2026, 6, 1), 10, 6_000),
+            (day(2026, 6, 2), 10, 6_000),
+            (day(2026, 6, 3), 10, 6_000),
+            (day(2026, 6, 9), 10, 6_000),
+            (day(2026, 6, 10), 10, 6_000),
+        ]);
+        store.streak.longest = 3;
+        let y = recap(&store, day(2026, 12, 14), false).unwrap();
+        assert_eq!(y.longest_streak, Some(3));
     }
 
     #[test]

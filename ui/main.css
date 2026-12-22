@@ -1335,6 +1335,7 @@ body {
 .hour { flex: 1; min-width: 0; border-radius: 2px; background: var(--accent); }
 .hours-axis { display: flex; justify-content: space-between; margin-top: var(--s1); font-size: 11px; color: var(--label-2); }
 .year-card .stats + .stats { margin-top: var(--s4); }
+.year-card .stat-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .year-card .ymonths { margin-top: var(--s4); }
 .ymonth-none { background: transparent; border-bottom: 2px dashed var(--label-3); }
 .ymonths-axis span { flex: 1; text-align: center; }
