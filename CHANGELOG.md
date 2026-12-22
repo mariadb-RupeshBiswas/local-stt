@@ -54,6 +54,20 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A model file that fails its checksum is deleted, so the Model tab offers the download again.
 - The troubleshooting log records how long the microphone took to open, and a settings save that
   fails.
+- Double-tap to keep listening (Settings, off by default): tap push-to-talk twice within half a
+  second to keep listening hands-free, and tap it once more to stop.
+
+### Changed
+
+- Esc that cancels a recording no longer also reaches the app you are in; at any other time Esc
+  passes through as usual.
+
+### Fixed
+
+- macOS: paste works on keyboard layouts that move V, such as Dvorak; it presses the key that
+  types v in your current layout.
+- Windows: the paste waits for you to let go of the shortcut's keys (up to 1.5 s), so Ctrl+V no
+  longer arrives with Alt or Shift still held, and the keyboard hook ignores the paste's own keys.
 
 ## [0.16.0] - 2026-12-21
 

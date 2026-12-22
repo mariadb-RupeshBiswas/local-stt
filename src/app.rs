@@ -1142,6 +1142,8 @@ fn install_hook(app: &AppHandle) {
         Ok(hook) => {
             diag::log("keyboard hook started");
             hook.set_toggle(cfg.toggle_hotkey);
+            // A hook rebuilt mid-recording must still hold Esc back.
+            hook.set_recording(s.dictating.load(Ordering::SeqCst));
             *lock(&s.hook) = Some(hook);
         }
         Err(e) => {
@@ -1157,6 +1159,15 @@ fn install_hook(app: &AppHandle) {
             }
         }
     });
+}
+
+// The hook holds Esc back from the focused app only while a recorder is open.
+fn set_dictating(app: &AppHandle, on: bool) {
+    let s = shared(app);
+    s.dictating.store(on, Ordering::SeqCst);
+    if let Some(hook) = lock(&s.hook).as_ref() {
+        hook.set_recording(on);
+    };
 }
 
 fn set_tray_problem(app: &AppHandle, problem: &str) {
@@ -1293,18 +1304,20 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     action => action,
                 };
                 apply(&app, action, &mut recorder, &mut machine, now);
-                shared(&app)
-                    .dictating
-                    .store(recorder.is_some(), Ordering::SeqCst);
+                set_dictating(&app, recorder.is_some());
             }
             if let Some(since) = machine.recording_since() {
                 if now.saturating_sub(since) >= MAX_RECORDING_MS {
                     let action = machine.on(Input::Timeout, now);
                     apply(&app, action, &mut recorder, &mut machine, now);
-                    shared(&app)
-                        .dictating
-                        .store(recorder.is_some(), Ordering::SeqCst);
+                    set_dictating(&app, recorder.is_some());
                 }
+            }
+            // Before the message, so a second press after the window always starts afresh.
+            let action = machine.on(Input::Tick, now);
+            if action != Action::None {
+                apply(&app, action, &mut recorder, &mut machine, now);
+                set_dictating(&app, recorder.is_some());
             }
             match msg {
                 Ok(Msg::Hotkey(HotkeyEvent::Captured(combo))) => on_captured(&app, combo),
@@ -1331,11 +1344,10 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     if starts && shared(&app).mic_check.load(Ordering::SeqCst) {
                         continue;
                     }
+                    machine.set_tap_latch(shared(&app).config().double_tap_hands_free);
                     let action = machine.on(input, now);
                     apply(&app, action, &mut recorder, &mut machine, now);
-                    shared(&app)
-                        .dictating
-                        .store(recorder.is_some(), Ordering::SeqCst);
+                    set_dictating(&app, recorder.is_some());
                 }
                 Ok(Msg::Partial { session, text }) => {
                     partial_in_flight = false;

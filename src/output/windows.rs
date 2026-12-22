@@ -1,6 +1,9 @@
 //! Windows Ctrl+V via SendInput, and console detach.
 
-use super::{uipi_blocks, Elevation, PasteError};
+use super::{
+    uipi_blocks, wait_until_released, Elevation, PasteError, INJECTED_EXTRA_INFO, MODIFIER_POLL_MS,
+    MODIFIER_WAIT_MS,
+};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -9,8 +12,8 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-    VK_CONTROL, VK_V,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -24,7 +27,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
                 wScan: 0,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: INJECTED_EXTRA_INFO,
             },
         },
     }
@@ -96,11 +99,34 @@ fn foreground_elevation() -> Elevation {
     elevation
 }
 
+fn modifier_is_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: no preconditions; the high bit means the key is down right now.
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
+}
+
+// Ctrl+V with Alt, Shift or Win still held is a different shortcut, so wait for the hotkey to be let go.
+fn modifiers_held() -> bool {
+    [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+        .into_iter()
+        .any(modifier_is_down)
+}
+
 pub fn send_paste() -> Result<(), PasteError> {
     // SAFETY: returns a pseudo-handle for this process that needs no closing.
     let ours = token_elevation(unsafe { GetCurrentProcess() });
     if uipi_blocks(ours, foreground_elevation()) {
         return Err(PasteError::ElevatedTarget);
+    }
+    let released = wait_until_released(
+        modifiers_held,
+        |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        MODIFIER_WAIT_MS,
+        MODIFIER_POLL_MS,
+    );
+    if !released {
+        return Err(PasteError::Failed(
+            "modifier keys were still held".to_string(),
+        ));
     }
     let inputs = [
         key(VK_CONTROL, false),
@@ -196,6 +222,11 @@ mod tests {
                 (ki.wVk, ki.dwFlags & KEYEVENTF_KEYUP != 0)
             })
             .collect();
+        let tagged = seq.iter().all(|i| {
+            // SAFETY: every INPUT here was built as a keyboard event, so the ki arm is the live one.
+            unsafe { i.Anonymous.ki.dwExtraInfo == INJECTED_EXTRA_INFO }
+        });
+        assert!(tagged);
         assert_eq!(
             keys,
             vec![

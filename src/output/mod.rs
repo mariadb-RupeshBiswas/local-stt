@@ -5,6 +5,35 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+/// Tags every key we inject (Windows dwExtraInfo), so the keyboard hook can tell our paste from the user.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const INJECTED_EXTRA_INFO: usize = 0x4C53_5454;
+
+/// Longest the paste waits for the dictation hotkey's modifiers to be let go.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MODIFIER_WAIT_MS: u64 = 1_500;
+#[cfg_attr(not(windows), allow(dead_code))]
+const MODIFIER_POLL_MS: u64 = 10;
+
+/// Polls until `held` reports nothing down; false when `timeout_ms` passes first.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wait_until_released(
+    mut held: impl FnMut() -> bool,
+    mut sleep_ms: impl FnMut(u64),
+    timeout_ms: u64,
+    step_ms: u64,
+) -> bool {
+    let mut waited = 0;
+    while held() {
+        if waited >= timeout_ms {
+            return false;
+        }
+        sleep_ms(step_ms);
+        waited += step_ms;
+    }
+    true
+}
+
 /// Why a paste keystroke was not sent.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PasteError {
@@ -99,6 +128,37 @@ mod tests {
         assert!(!uipi_blocks(Elevated, Elevated));
         assert!(!uipi_blocks(Elevated, Normal));
         assert!(!uipi_blocks(Elevated, Denied));
+    }
+
+    #[test]
+    fn released_modifiers_paste_at_once() {
+        let mut slept = 0;
+        assert!(wait_until_released(|| false, |ms| slept += ms, 1_500, 10));
+        assert_eq!(slept, 0);
+    }
+
+    #[test]
+    fn held_modifiers_are_waited_for_until_let_go() {
+        let mut polls = 0;
+        let mut slept = 0;
+        let held = || {
+            polls += 1;
+            polls <= 4
+        };
+        assert!(wait_until_released(held, |ms| slept += ms, 1_500, 10));
+        assert_eq!(slept, 40);
+    }
+
+    #[test]
+    fn modifiers_held_past_the_limit_give_up() {
+        let mut slept = 0;
+        assert!(!wait_until_released(
+            || true,
+            |ms| slept += ms,
+            MODIFIER_WAIT_MS,
+            MODIFIER_POLL_MS
+        ));
+        assert_eq!(slept, MODIFIER_WAIT_MS);
     }
 
     #[test]

@@ -1675,6 +1675,24 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 {
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light");
+  const sw = page.getByRole("switch", { name: "Double-tap to keep listening" });
+  check("Double-tap switch starts off", (await sw.getAttribute("aria-checked")) === "false");
+  const row = page.locator(".srow").filter({ has: sw });
+  check("Double-tap row says how to stop", /Tap it once more to stop\.$/.test(await row.locator(".srow-desc").textContent()));
+  await sw.click();
+  await page.waitForTimeout(300);
+  check("Double-tap switch saves double_tap_hands_free", (await page.evaluate(() => window.__cfg)).includes('set_config:{"double_tap_hands_free":true}'));
+  check("Double-tap switch turns on", (await sw.getAttribute("aria-checked")) === "true");
+  check("no page errors (double-tap)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&dtap=on");
+  check("Double-tap switch shows a saved on", (await page.getByRole("switch", { name: "Double-tap to keep listening" }).getAttribute("aria-checked")) === "true");
+  await ctx.close();
+}
+{
   const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&apps=off&h=2400", { tall: true });
   const titles = await page.locator("#panel-insights .group-title").allTextContents();
   check("app insights off hides the apps card", !titles.includes("Where you dictate") && (await page.locator(".apps-list").count()) === 0, titles);

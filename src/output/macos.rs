@@ -1,6 +1,8 @@
-//! macOS Cmd+V via CGEventPost.
+//! macOS Cmd+V via CGEventPost, on the key that types "v" in the current keyboard layout.
 
 use std::ffi::c_void;
+use std::sync::mpsc;
+use std::time::Duration;
 
 type CGEventSourceRef = *mut c_void;
 type CGEventRef = *mut c_void;
@@ -8,7 +10,13 @@ type CGEventRef = *mut c_void;
 const COMBINED_SESSION_STATE: i32 = 0; // kCGEventSourceStateCombinedSessionState
 const HID_EVENT_TAP: u32 = 0; // kCGHIDEventTap
 const COMMAND_MASK: u64 = 0x0010_0000; // kCGEventFlagMaskCommand (NX_COMMANDMASK)
-const KEY_V: u16 = 9; // kVK_ANSI_V
+const KEY_V: u16 = 9; // kVK_ANSI_V, used when the layout lookup fails
+const CMD_STATE: u32 = 1; // cmdKey >> 8, the modifierKeyState UCKeyTranslate takes
+const NO_STATE: u32 = 0;
+const NO_DEAD_KEYS: u32 = 1; // kUCKeyTranslateNoDeadKeysMask
+const KEY_ACTION_DOWN: u16 = 0; // kUCKeyActionDown
+const KEY_CODES: u16 = 128;
+const MAIN_THREAD_WAIT: Duration = Duration::from_millis(300);
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -20,11 +28,48 @@ extern "C" {
     ) -> CGEventRef;
     fn CGEventSetFlags(event: CGEventRef, flags: u64);
     fn CGEventPost(tap: u32, event: CGEventRef);
+    fn CGEventSourceGetKeyboardType(source: CGEventSourceRef) -> u32;
+}
+
+#[allow(non_upper_case_globals)]
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut c_void;
+    fn TISGetInputSourceProperty(source: *mut c_void, key: *const c_void) -> *const c_void;
+}
+
+#[link(name = "CoreServices", kind = "framework")]
+extern "C" {
+    fn UCKeyTranslate(
+        layout: *const c_void,
+        virtual_key: u16,
+        key_action: u16,
+        modifier_state: u32,
+        keyboard_type: u32,
+        options: u32,
+        dead_key_state: *mut u32,
+        max_len: usize,
+        actual_len: *mut usize,
+        chars: *mut u16,
+    ) -> i32;
+}
+
+#[allow(non_upper_case_globals)]
+extern "C" {
+    static _dispatch_main_q: c_void;
+    fn dispatch_async_f(
+        queue: *const c_void,
+        context: *mut c_void,
+        work: extern "C" fn(*mut c_void),
+    );
+    fn pthread_main_np() -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(cf: *const c_void);
+    fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
 }
 
 // Owns one retained CF object and releases it on drop.
@@ -52,9 +97,108 @@ fn new_source() -> Option<Cf> {
     Cf::new(unsafe { CGEventSourceCreate(COMBINED_SESSION_STATE) })
 }
 
-fn key_event(source: &Cf, key_down: bool) -> Option<Cf> {
+// First key that types "v": the default key wins when it does, so common layouts keep key 9.
+fn choose_v_key(translate: impl Fn(u16, u32) -> Option<char>) -> u16 {
+    let types_v = |code: u16, state: u32| {
+        translate(code, state).is_some_and(|c| c.eq_ignore_ascii_case(&'v'))
+    };
+    // The Command table first: it is what a shortcut sees, for example Dvorak-QWERTY keeps key 9.
+    for state in [CMD_STATE, NO_STATE] {
+        if types_v(KEY_V, state) {
+            return KEY_V;
+        }
+        if let Some(code) = (0..KEY_CODES).find(|code| types_v(*code, state)) {
+            return code;
+        }
+    }
+    KEY_V
+}
+
+fn translate_key(layout: *const u8, keyboard_type: u32, code: u16, state: u32) -> Option<char> {
+    let mut dead_keys = 0u32;
+    let mut len = 0usize;
+    let mut chars = [0u16; 4];
+    // SAFETY: layout is a live 'uchr' blob, and every out pointer is a local of the size passed.
+    let status = unsafe {
+        UCKeyTranslate(
+            layout.cast(),
+            code,
+            KEY_ACTION_DOWN,
+            state,
+            keyboard_type,
+            NO_DEAD_KEYS,
+            &mut dead_keys,
+            chars.len(),
+            &mut len,
+            chars.as_mut_ptr(),
+        )
+    };
+    if status != 0 || len != 1 {
+        return None;
+    }
+    char::from_u32(u32::from(chars[0]))
+}
+
+// Must run on the main thread: Text Input Source calls assert off it on recent macOS.
+fn lookup_v_key(keyboard_type: u32) -> Option<u16> {
+    // SAFETY: returns an owned input source or null.
+    let layout_source = Cf::new(unsafe { TISCopyCurrentKeyboardLayoutInputSource() })?;
+    // SAFETY: the source is live, and the property is a CFData borrowed from it (null when absent).
+    let data =
+        unsafe { TISGetInputSourceProperty(layout_source.0, kTISPropertyUnicodeKeyLayoutData) };
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: data is a live CFData owned by layout_source, which outlives the lookups below.
+    let layout = unsafe { CFDataGetBytePtr(data) };
+    if layout.is_null() {
+        return None;
+    }
+    Some(choose_v_key(|code, state| {
+        translate_key(layout, keyboard_type, code, state)
+    }))
+}
+
+struct LookupJob {
+    keyboard_type: u32,
+    reply: mpsc::Sender<Option<u16>>,
+}
+
+extern "C" fn run_lookup(context: *mut c_void) {
+    // SAFETY: context is the Box leaked by v_key_code for exactly this one call.
+    let job = unsafe { Box::from_raw(context.cast::<LookupJob>()) };
+    let _ = job.reply.send(lookup_v_key(job.keyboard_type));
+}
+
+fn on_main_thread() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { pthread_main_np() != 0 }
+}
+
+fn v_key_code(source: &Cf) -> u16 {
+    // SAFETY: source is a live CGEventSource.
+    let keyboard_type = unsafe { CGEventSourceGetKeyboardType(source.0) };
+    let found = if on_main_thread() {
+        lookup_v_key(keyboard_type)
+    } else {
+        let (reply, answer) = mpsc::channel();
+        let job = Box::into_raw(Box::new(LookupJob {
+            keyboard_type,
+            reply,
+        }));
+        // SAFETY: the main queue is a process-lifetime global; run_lookup frees the job once it runs.
+        unsafe { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), job.cast(), run_lookup) };
+        answer.recv_timeout(MAIN_THREAD_WAIT).ok().flatten()
+    };
+    found.unwrap_or_else(|| {
+        crate::diag::log("paste key: layout lookup failed, using the default key");
+        KEY_V
+    })
+}
+
+fn key_event(source: &Cf, key_code: u16, key_down: bool) -> Option<Cf> {
     // SAFETY: source is a live CGEventSource; returns an owned event or null.
-    let event = Cf::new(unsafe { CGEventCreateKeyboardEvent(source.0, KEY_V, key_down) })?;
+    let event = Cf::new(unsafe { CGEventCreateKeyboardEvent(source.0, key_code, key_down) })?;
     // SAFETY: event is a live CGEvent.
     unsafe { CGEventSetFlags(event.0, COMMAND_MASK) };
     Some(event)
@@ -67,8 +211,9 @@ fn post(event: &Cf) {
 
 pub fn send_paste() -> Result<(), String> {
     let source = new_source().ok_or("could not create a keyboard event source")?;
-    let down = key_event(&source, true).ok_or("could not create the V key-down event")?;
-    let up = key_event(&source, false).ok_or("could not create the V key-up event")?;
+    let code = v_key_code(&source);
+    let down = key_event(&source, code, true).ok_or("could not create the V key-down event")?;
+    let up = key_event(&source, code, false).ok_or("could not create the V key-up event")?;
     post(&down);
     post(&up);
     Ok(())
@@ -102,8 +247,58 @@ mod tests {
     #[test]
     fn paste_events_build_without_posting() {
         let source = new_source().expect("event source");
-        assert!(key_event(&source, true).is_some());
-        assert!(key_event(&source, false).is_some());
+        assert!(key_event(&source, KEY_V, true).is_some());
+        assert!(key_event(&source, KEY_V, false).is_some());
+    }
+
+    // A tiny layout as (key code, unmodified char, Command char) rows.
+    fn layout(rows: &'static [(u16, char, char)]) -> impl Fn(u16, u32) -> Option<char> {
+        move |code, state| {
+            rows.iter()
+                .find(|(c, _, _)| *c == code)
+                .map(|(_, plain, cmd)| if state == CMD_STATE { *cmd } else { *plain })
+        }
+    }
+
+    #[test]
+    fn qwerty_and_azerty_keep_the_default_key() {
+        assert_eq!(choose_v_key(layout(&[(9, 'v', 'v'), (11, 'b', 'b')])), 9);
+    }
+
+    #[test]
+    fn dvorak_moves_v_to_its_own_key() {
+        assert_eq!(choose_v_key(layout(&[(9, 'k', 'k'), (47, 'v', 'v')])), 47);
+    }
+
+    #[test]
+    fn a_command_table_that_stays_qwerty_keeps_key_9() {
+        // Dvorak with Command mapped back to QWERTY: shortcuts still want the physical V.
+        assert_eq!(choose_v_key(layout(&[(9, 'k', 'v'), (47, 'v', '.')])), 9);
+    }
+
+    #[test]
+    fn upper_case_output_still_counts() {
+        assert_eq!(choose_v_key(layout(&[(9, 'x', 'x'), (30, 'V', 'V')])), 30);
+    }
+
+    #[test]
+    fn a_layout_without_v_falls_back_to_key_9() {
+        assert_eq!(
+            choose_v_key(layout(&[
+                (9, '\u{43c}', '\u{43c}'),
+                (11, '\u{438}', '\u{438}')
+            ])),
+            9
+        );
+        assert_eq!(choose_v_key(|_, _| None), 9);
+    }
+
+    #[test]
+    fn the_real_layout_lookup_runs_off_the_main_thread_without_crashing() {
+        let source = new_source().expect("event source");
+        // Under cargo test this is a worker thread with no main queue, so it times out into the default.
+        let code = v_key_code(&source);
+        assert!(code < KEY_CODES);
     }
 
     #[test]

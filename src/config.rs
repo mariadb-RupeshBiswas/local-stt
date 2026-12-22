@@ -47,6 +47,8 @@ pub struct Config {
     pub hotkey: Combo,
     /// Hands-free shortcut: press to start listening, press again to stop. None turns it off.
     pub toggle_hotkey: Option<Combo>,
+    /// A quick tap then a press of push-to-talk keeps listening hands-free; off by default.
+    pub double_tap_hands_free: bool,
     pub translate: bool,
     pub language: String,
     pub paste: bool,
@@ -121,6 +123,7 @@ impl Default for Config {
         Config {
             hotkey: crate::hotkey::default_combo(),
             toggle_hotkey: Some(crate::hotkey::default_toggle_combo()),
+            double_tap_hands_free: false,
             translate: true,
             language: "auto".into(),
             paste: true,
@@ -728,6 +731,19 @@ mod tests {
         assert!(
             !load(&p).summaries,
             "an older config starts with summaries off"
+        );
+    }
+
+    #[test]
+    fn double_tap_is_off_until_turned_on() {
+        assert!(!Config::default().double_tap_hands_free);
+        let p = tmp("double-tap");
+        std::fs::write(&p, r#"{"double_tap_hands_free":true}"#).unwrap();
+        assert!(load(&p).double_tap_hands_free);
+        std::fs::write(&p, r#"{"paste":false}"#).unwrap();
+        assert!(
+            !load(&p).double_tap_hands_free,
+            "an older config keeps it off"
         );
     }
 
