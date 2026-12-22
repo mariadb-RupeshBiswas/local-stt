@@ -199,6 +199,8 @@ pub fn run() -> Result<(), String> {
                 "notes recovered after an unfinished run: {recovered}"
             ));
         }
+        // After recovery, so a note cut short is saved before its age is judged.
+        crate::config::run_retention(now_ms());
     });
     let hardware = if crate::demo::active() {
         crate::demo::sample_hardware()
@@ -270,6 +272,7 @@ pub fn run() -> Result<(), String> {
             crate::commands::get_history,
             crate::commands::clear_history,
             crate::commands::delete_history,
+            crate::commands::count_older_than,
             crate::commands::get_insights,
             crate::commands::reset_insights,
             crate::commands::check_microphone,

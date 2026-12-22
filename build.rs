@@ -103,6 +103,7 @@ fn main() {
         "get_history",
         "clear_history",
         "delete_history",
+        "count_older_than",
         "get_insights",
         "reset_insights",
         "check_microphone",

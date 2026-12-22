@@ -2878,6 +2878,62 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 
+// ---------- main: Settings > built-in microphone and auto-delete ----------
+{
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light");
+  const builtin = page.getByRole("switch", { name: "Use the built-in microphone" });
+  check("the built-in microphone switch is off by default", (await builtin.getAttribute("aria-checked")) === "false");
+  await builtin.click();
+  await page.waitForTimeout(250);
+  check("turning the built-in microphone on saves it", (await page.evaluate(() => window.__cfg)).includes('set_config:{"builtin_microphone":true}'));
+  await page.getByLabel("Microphone", { exact: true }).selectOption("USB Audio Device");
+  await page.waitForTimeout(250);
+  check("a chosen microphone disables the built-in switch and says why", (await builtin.isDisabled())
+    && (await page.locator(".srow", { has: builtin }).locator(".srow-desc").textContent()) === "Applies only when Microphone is System default.");
+
+  const keep = page.getByLabel("Keep dictation history");
+  check("Keep dictation history offers Forever to 7 days, Forever by default",
+    (await keep.locator("option").allTextContents()).join(",") === "Forever,1 year,90 days,30 days,7 days" && (await keep.inputValue()) === "0");
+  await keep.selectOption("7");
+  await page.waitForTimeout(250);
+  check("a shorter choice counts first and asks, naming how many go",
+    (await calls(page)).includes("count_older_than:history:7")
+    && (await page.locator("dialog.dlg[open] .dlg-title").textContent()) === "Delete 1 dictation?"
+    && (await page.locator("dialog.dlg[open] .dlg-body").textContent()) === "Your dictations older than 7 days will be deleted from this Mac now, and each time local-stt starts. It can't be undone.");
+  check("the select shows the saved choice while it asks", (await keep.inputValue()) === "0");
+  await page.locator("dialog.dlg .btn", { hasText: "Cancel" }).click();
+  await page.waitForTimeout(150);
+  check("cancel saves nothing", !(await page.evaluate(() => window.__cfg)).some((c) => c.includes("history_keep_days")) && (await keep.inputValue()) === "0");
+  await keep.selectOption("7");
+  await page.waitForTimeout(250);
+  await page.locator("dialog.dlg .btn-danger-solid").click();
+  await page.waitForTimeout(300);
+  check("confirm saves the number of days", (await page.evaluate(() => window.__cfg)).includes('set_config:{"history_keep_days":7}') && (await keep.inputValue()) === "7");
+  await keep.selectOption("30");
+  await page.waitForTimeout(250);
+  check("a longer choice saves without asking", (await page.locator("dialog.dlg[open]").count()) === 0 && (await page.evaluate(() => window.__cfg)).includes('set_config:{"history_keep_days":30}'));
+
+  const notes = page.getByLabel("Keep notes");
+  check("Keep notes is Forever by default", (await notes.inputValue()) === "0");
+  await notes.selectOption("90");
+  await page.waitForTimeout(250);
+  check("nothing older means no dialog, just the save", (await calls(page)).includes("count_older_than:notes:90")
+    && (await page.locator("dialog.dlg[open]").count()) === 0 && (await page.evaluate(() => window.__cfg)).includes('set_config:{"notes_keep_days":90}'));
+  check("no page errors (auto-delete)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&count=fail");
+  const keep = page.getByLabel("Keep dictation history");
+  await keep.selectOption("7");
+  await page.waitForTimeout(300);
+  check("a failed count saves nothing and says so", (await page.locator("dialog.dlg[open]").count()) === 0
+    && !(await page.evaluate(() => window.__cfg)).some((c) => c.includes("history_keep_days"))
+    && (await keep.inputValue()) === "0"
+    && (await page.locator(".toast", { hasText: "Couldn't count dictations" }).count()) === 1);
+  await ctx.close();
+}
+
 // ---------- static hygiene ----------
 {
   const files = ["main.js", "overlay.js", "live.js", "toast.js", "main.css", "overlay.css", "live.css", "toast.css", "tokens.css", "main.html", "overlay.html", "live.html", "toast.html"].map((f) => [f, fs.readFileSync(ROOT + "/ui/" + f, "utf8")]);

@@ -2400,6 +2400,71 @@
       })));
     }
 
+    var KEEP_CHOICES = [
+      { value: "0", label: "Forever" },
+      { value: "365", label: "1 year" },
+      { value: "90", label: "90 days" },
+      { value: "30", label: "30 days" },
+      { value: "7", label: "7 days" }
+    ];
+    var KEEP_KINDS = {
+      history: { field: "history_keep_days", title: "Keep dictation history", one: "dictation", many: "dictations", desc: "Older dictations are deleted when you choose, and each time local-stt starts." },
+      notes: { field: "notes_keep_days", title: "Keep notes", one: "note", many: "notes", desc: "Older finished notes are deleted when you choose, and each time local-stt starts." }
+    };
+
+    function keepLabel(days) {
+      var known = KEEP_CHOICES.find(function (o) { return o.value === String(days); });
+      if (known) return known.label;
+      return days === 1 ? "1 day" : days + " days";
+    }
+
+    function keptDays(info) {
+      var days = cfg()[info.field];
+      return typeof days === "number" && days >= 0 ? days : 0;
+    }
+
+    // a shorter choice deletes at once, so it says how many go before it is saved
+    function chooseKeep(kind, days) {
+      var info = KEEP_KINDS[kind];
+      var was = keptDays(info);
+      var change = {};
+      change[info.field] = days;
+      syncSettings(); // the saved choice stays shown until this one is confirmed
+      var shorter = days > 0 && (was === 0 || days < was);
+      if (!shorter) {
+        patchConfig(change);
+        return;
+      }
+      Promise.resolve(invoke("count_older_than", { kind: kind, days: days })).then(function (n) {
+        if (typeof n !== "number" || !isFinite(n)) throw "no count came back";
+        if (n === 0) {
+          patchConfig(change);
+          return;
+        }
+        askConfirm({
+          title: "Delete " + n.toLocaleString("en-US") + " " + (n === 1 ? info.one : info.many) + "?",
+          body: "Your " + info.many + " older than " + keepLabel(days) + " will be deleted from " + thisDevice() + " now, and each time local-stt starts. It can't be undone.",
+          confirm: "Delete",
+          danger: true,
+          onConfirm: function () { patchConfig(change); }
+        });
+      }).catch(function (err) { toast("Couldn't count " + info.many + ": " + errText(err)); });
+    }
+
+    function keepRow(kind) {
+      var info = KEEP_KINDS[kind];
+      return settingRow(info.title, info.desc, addSync(select({
+        label: info.title,
+        options: function () {
+          var days = keptDays(info);
+          var known = KEEP_CHOICES.some(function (o) { return o.value === String(days); });
+          return known ? KEEP_CHOICES : KEEP_CHOICES.concat([{ value: String(days), label: keepLabel(days) }]);
+        },
+        value: function () { return String(keptDays(info)); },
+        onChange: function (v) { chooseKeep(kind, Number(v)); }
+      })));
+    }
+
     function startAtLoginRow() {
       return settingRow("Start at login", "Opens local-stt when you log in. Turning it on installs local-stt first if needed.", addSync(toggle({
         label: "Start at login",
@@ -3028,6 +3093,15 @@
           value: function () { return cfg().microphone || ""; },
           onChange: function (v) { patchConfig({ microphone: v === "" ? null : v }); }
         }))),
+        settingRow("Use the built-in microphone", function () {
+          if (cfg().microphone) return "Applies only when Microphone is System default.";
+          return "Records from this computer's own microphone, not a Bluetooth headset, whose call mode sounds worse.";
+        }, addSync(toggle({
+          label: "Use the built-in microphone",
+          value: function () { return cfg().builtin_microphone === true; },
+          disabled: function () { return !!cfg().microphone; },
+          onChange: function (v) { patchConfig({ builtin_microphone: v }); }
+        }))),
         settingRow("Sounds", "A short tone when recording starts and stops.", addSync(toggle({
           label: "Sounds",
           value: function () { return cfg().sounds; },
@@ -3064,6 +3138,7 @@
         S.platform === "macos" && S.accessibility !== null ? settingRow("Accessibility", accessDescription, addSync(accessControl())) : null,
         S.platform === "macos" && S.fnKeyConflict !== null ? settingRow("Fn key", fnKeyDescription, addSync(fnKeyControl())) : null,
         saveHistoryRow(),
+        keepRow("history"),
         installRow(),
         startAtLoginRow(),
         settingRow("Your name", "Used for greetings. Stays on " + thisDevice() + ".", addSync(nameControl())),
@@ -3131,7 +3206,7 @@
             if (ok === false) toast("Allow local-stt under Screen & System Audio Recording, then start the next note.");
           }).catch(function () {});
         }
-      })))]));
+      }))), keepRow("notes")]));
       settingsPanel.appendChild(h("h3", { class: "group-title", text: "General" }));
       settingsPanel.appendChild(general);
       settingsPanel.appendChild(h("h3", { class: "group-title", text: "Troubleshooting" }));

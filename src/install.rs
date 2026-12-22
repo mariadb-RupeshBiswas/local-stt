@@ -350,6 +350,16 @@ fn finish_pending_in(data: &Path) {
         ] {
             let _ = std::fs::remove_file(data.join(name));
         }
+        // Copies kept for a downgrade hold the name and Words list too.
+        for entry in std::fs::read_dir(data).into_iter().flatten().flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("config.json.bak-")
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     } else {
         // Permissions were reset, so this copy runs setup again to ask for them; data stays.
         let path = data.join("config.json");
@@ -1149,6 +1159,7 @@ mod tests {
         let d = scratch("pending-clean");
         for f in [
             "config.json",
+            "config.json.bak-0.16.0",
             "history.jsonl",
             "insights.json",
             "insights.json.tmp",

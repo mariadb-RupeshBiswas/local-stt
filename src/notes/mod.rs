@@ -342,9 +342,6 @@ pub fn recover(smart_format: bool, english: bool) -> usize {
             recovered += 1;
         }
     }
-    // Launch is the one place that runs once; auto-delete takes the lock itself.
-    drop(_guard);
-    crate::config::run_retention(crate::app::now_ms());
     recovered
 }
 

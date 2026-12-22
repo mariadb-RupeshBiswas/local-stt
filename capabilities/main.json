@@ -23,6 +23,7 @@
     "allow-get-history",
     "allow-clear-history",
     "allow-delete-history",
+    "allow-count-older-than",
     "allow-get-insights",
     "allow-reset-insights",
     "allow-check-microphone",

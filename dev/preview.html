@@ -420,7 +420,8 @@
           : params.get("words") === "1" ? [{ from: "gonna", to: "going to" }, { from: "my email", to: "hi@example.test" }]
           : params.get("words") === "200" ? Array.from({ length: 200 }, function (_, i) { return { from: "heard " + i, to: "write " + i }; }) : [],
         vocabulary: params.get("words") === "1" ? ["Kubernetes", "Priya Shah"] : [],
-        summaries: params.get("summaries") === "on" || params.get("summary") === "granite", echo_cancellation: true, detect_calls: true, speaking_border: false, use_gpu: true
+        summaries: params.get("summaries") === "on" || params.get("summary") === "granite", echo_cancellation: true, detect_calls: true, speaking_border: false, use_gpu: true,
+        builtin_microphone: false, history_keep_days: 0, notes_keep_days: 0
       },
       models: [
         { id: "base", label: "Base", size_mb: 56, supported: true, recommended: false, downloaded: false, reasons: [],
@@ -537,6 +538,11 @@
   window.__failHistory = !!window.__failHistory; // a check sets these (before load, or later) to see the Couldn't load state
   window.__failNotes = !!window.__failNotes;
 
+  // like config::retention_cutoff: 0 keeps everything
+  function keepCutoff(days) {
+    return days > 0 ? Date.now() - days * 86400000 : 0;
+  }
+
   function mainWindow(schemeName, tab) {
     var data = mockState();
     var bus;
@@ -572,6 +578,9 @@
         if (next.toggle_hotkey && comboText(next.toggle_hotkey) === comboText(next.hotkey)) throw "Push to talk and hands-free need different shortcuts.";
         data.config = next;
         if (a.patch.save_history === false) data.history = []; // the app deletes the file when history goes off
+        // like the app: a keep-days change deletes what is older at once
+        if (a.patch.history_keep_days) data.history = data.history.filter(function (e) { return e.ts_ms >= keepCutoff(a.patch.history_keep_days); });
+        if (a.patch.notes_keep_days) data.noteFiles = data.noteFiles.filter(function (n) { return n.status !== "done" || (n.ended_ms || n.started_ms) >= keepCutoff(a.patch.notes_keep_days); });
         if (a.patch.autostart !== undefined) {
           data.autostartEnabled = a.patch.autostart;
           if (a.patch.autostart) data.installed = true; // turning it on installs the app first
@@ -636,6 +645,13 @@
         return data.history.filter(function (e) { return String(e.text || "").toLowerCase().indexOf(query) !== -1; }).slice(0, 500);
       },
       clear_history: function () { data.history = []; },
+      count_older_than: function (a) {
+        window.__calls.push("count_older_than:" + a.kind + ":" + a.days);
+        if (params.get("count") === "fail") throw "The file could not be read.";
+        var cutoff = keepCutoff(a.days);
+        if (a.kind === "history") return data.history.filter(function (e) { return e.ts_ms < cutoff; }).length;
+        return data.noteFiles.filter(function (n) { return n.status === "done" && (n.ended_ms || n.started_ms) < cutoff; }).length;
+      },
       open_accessibility_settings: function () { window.__calls.push("open_accessibility_settings"); },
       open_keyboard_settings: function () { window.__calls.push("open_keyboard_settings"); },
       // about 1 s of levels, then the verdict; ?mic=silent hears nothing, ?mic=error refuses

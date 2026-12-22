@@ -986,4 +986,79 @@ mod tests {
             0o600
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn backups_hold_the_name_and_words_so_they_are_owner_only_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = tmp("perm-bak");
+        save_as(&p, &Config::default(), None).unwrap();
+        std::fs::write(&p, r#"{"last_version":"0.16.0","user_name":"Ada"}"#).unwrap();
+        load(&p);
+        save_as(&p, &Config::default(), Some("0.17.0")).unwrap();
+        for bak in [with_suffix(&p, ".bak"), with_suffix(&p, ".bak-0.16.0")] {
+            let mode = std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", bak.display());
+        }
+    }
+
+    // Every key 0.16.0 wrote, each away from its default, so a dropped or reset key shows.
+    const CONFIG_0_16_0: &str = r#"{
+        "hotkey": {"modifiers": ["Ctrl", "Shift"], "key": null},
+        "toggle_hotkey": {"modifiers": ["Ctrl", "Alt"], "key": "H"},
+        "translate": false, "language": "de", "paste": false, "smart_format": false,
+        "restore_clipboard": true, "microphone": "USB Mic", "theme": "waveform",
+        "show_overlay": false, "live_transcription": false,
+        "overlay_pos": {"monitor": "Built-in", "x": 0.25, "y": 0.75},
+        "sounds": false, "save_history": false, "autostart": true, "check_updates": false,
+        "skip_update": "0.15.0", "diagnostic_log": false, "notes_consent_seen": true,
+        "word_insights": false, "app_insights": false, "learn_my_voice": false,
+        "setup_done": true, "user_name": "Ada", "accessibility_prompted": "0.16.0",
+        "last_version": "0.16.0", "model": "base", "summary_model": "granite-micro",
+        "appearance": "dark", "summaries": true, "echo_cancellation": false,
+        "detect_calls": false, "speaking_border": true, "use_gpu": false,
+        "word_replacements": [{"from": "gonna", "to": "going to"}],
+        "vocabulary": ["Kubernetes"]
+    }"#;
+
+    #[test]
+    fn a_0_16_0_config_round_trips_with_no_key_lost() {
+        let p = tmp("from-0.16.0");
+        std::fs::write(&p, CONFIG_0_16_0).unwrap();
+        let old: Map<String, Value> = serde_json::from_str(CONFIG_0_16_0).unwrap();
+        let defaults = default_fields();
+        let added = ["builtin_microphone", "history_keep_days", "notes_keep_days"];
+        let mut known: Vec<&String> = defaults
+            .keys()
+            .filter(|k| !added.contains(&k.as_str()))
+            .collect();
+        known.sort();
+        let mut listed: Vec<&String> = old.keys().collect();
+        listed.sort();
+        assert_eq!(listed, known, "the fixture lists every 0.16.0 key");
+        for (key, value) in &old {
+            assert_ne!(
+                defaults.get(key),
+                Some(value),
+                "{key} must not be its default"
+            );
+        }
+        let cfg = load(&p);
+        save_as(&p, &cfg, Some("0.17.0")).unwrap();
+        let Value::Object(saved) = read_json(&p) else {
+            panic!("config is not an object")
+        };
+        for (key, value) in &old {
+            assert_eq!(saved.get(key), Some(value), "{key} changed on save");
+        }
+        assert_eq!(saved["builtin_microphone"], false);
+        assert_eq!(saved["history_keep_days"], 0);
+        assert_eq!(saved["notes_keep_days"], 0);
+        let bak = with_suffix(&p, ".bak-0.16.0");
+        assert_eq!(
+            read_json(&bak),
+            Value::Object(old),
+            "the old file is kept as it was"
+        );
+    }
 }

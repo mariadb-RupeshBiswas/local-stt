@@ -198,10 +198,12 @@ Open the app from the menu bar or tray icon.
 | Replacements (Words) | "Heard -> write" pairs that fix names and terms Whisper keeps getting wrong; case-insensitive, whole words | Empty |
 | Vocabulary (Words) | Names and terms, one per line, given to Whisper as spelling hints | Empty |
 | Microphone | System default or a specific input | System default |
+| Use the built-in microphone | With System default, records from the computer's own microphone instead of a Bluetooth headset | Off |
 | Recording style | Pill, Waveform or Minimal | Pill |
 | Live transcription | Shows your words above the pill while you speak (the pasted text is the final, more accurate pass) | On |
 | Sounds | Short start and stop sounds | On |
 | History | Keep a local history of dictations | On |
+| Keep dictation history, Keep notes | Delete dictations or finished notes older than 1 year, 90, 30 or 7 days; a shorter choice says how many go and asks first | Forever |
 | Start at login | Launch quietly when you log in | Off |
 | Check for updates | Looks for a new version once a day; an update shows as a menu item and a banner, never a pop-up | On |
 | Troubleshooting log | Keeps app events (starts, errors, timings) on this computer, never your words, audio or keys | On |
@@ -261,6 +263,7 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 - Meeting notes record what your computer plays only between New Note and Stop. Audio is never written to disk; notes are local files readable only by your user account.
 - Insights keep daily counts and your most used words, never sentences; Reset Insights deletes them.
 - History and settings are plain local files readable only by your user account. History can be switched off, cleared, or trimmed to the dictations you pick, at any time.
+- Settings are saved safely: a crash mid-save never leaves a broken file, settings a newer version added are kept when an older one saves, and the first save after an update keeps the old file as `config.json.bak-<version>` (the three newest), so going back to that version keeps your settings.
 - Releases are built in GitHub Actions, published with PyPI Trusted Publishing and carry build provenance attestations.
 
 See [SECURITY.md](https://github.com/mariadb-RupeshBiswas/local-stt/blob/main/SECURITY.md) to report a vulnerability privately.
