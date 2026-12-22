@@ -195,8 +195,8 @@ Open the app from the menu bar or tray icon. The same menu has **Copy Last Dicta
 |---|---|---|
 | Push to talk | Hold to talk, release to paste. Any combo with at least one modifier | Fn + Shift (Mac), Ctrl + Alt (Windows) |
 | Hands-free | Press once to start listening, again to stop; can be turned off | Fn + Shift + Space (Mac), Ctrl + Alt + Space (Windows) |
-| Double-tap to keep listening | Tap push to talk twice within half a second to keep listening hands-free; tap it once more to stop | Off |
 | Edit selection | Hold and say how to rewrite the selected text; needs a summary model | Off |
+| Double-tap to keep listening | Tap push to talk twice within half a second to keep listening hands-free; tap it once more to stop | Off |
 | Output language | English (translate) or keep the language you spoke; see [Languages](#languages) | English |
 | Spoken language | Auto-detect or a fixed language | Auto-detect |
 | Paste | Paste into the focused app, or only copy to the clipboard | Paste |

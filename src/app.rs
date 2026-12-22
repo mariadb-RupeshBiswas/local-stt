@@ -1722,7 +1722,7 @@ struct PasteDone {
 // Slow targets (Electron, remote desktop) read the clipboard late; the equality guard keeps a user copy safe.
 const RESTORE_DELAY_MS: u64 = 1500;
 
-fn restore_delay() -> Duration {
+pub(crate) fn restore_delay() -> Duration {
     Duration::from_millis(RESTORE_DELAY_MS)
 }
 

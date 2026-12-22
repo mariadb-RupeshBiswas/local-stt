@@ -271,7 +271,7 @@ fn run(
     }
     diag::log("edit selection: rewritten and pasted");
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(app::restore_delay());
         // Never overwrite something the user copied in the meantime.
         if clipboard::read_text().as_deref() == Some(rewritten.as_str()) {
             restore(previous.as_ref());
