@@ -18,8 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
-    AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Listener, Manager, RunEvent, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 pub const OVERLAY: &str = "overlay";
@@ -31,6 +31,8 @@ const LIVE_TAIL_SECS: u32 = 18;
 const LIVE_EVERY_MS: u64 = 800;
 // How often a recording checks which screen has focus, so the pill can follow.
 const FOLLOW_EVERY_MS: u64 = 300;
+// Entries the tray looks back through for the newest dictation that has words.
+const LAST_LOOKBACK: usize = 20;
 
 pub enum Job {
     /// Frees the engine before the process exits; ggml's Metal backend asserts if it is still alive.
@@ -121,6 +123,10 @@ pub struct Shared {
     pub update_notice: AtomicBool,
     /// Screen the pill was last placed on, so it can follow focus while recording.
     pill_screen: Mutex<Option<String>>,
+    /// The microphone has delivered a level above digital silence in this recording.
+    mic_heard: AtomicBool,
+    /// When the microphone finished opening for this recording; 0 while none is open.
+    mic_opened_ms: AtomicU64,
 }
 
 impl Shared {
@@ -133,7 +139,9 @@ impl Shared {
         f(&mut guard);
         // Every writer, the UI included, gets the words lists held to their limits.
         config::clean_word_lists(&mut guard);
-        let _ = config::save(&paths::config_path(), &guard);
+        if let Err(e) = config::save(&paths::config_path(), &guard) {
+            diag::log(&format!("settings save failed: {e}"));
+        }
         guard.clone()
     }
 }
@@ -250,6 +258,8 @@ pub fn run() -> Result<(), String> {
         mic_check: AtomicBool::new(false),
         update_notice: AtomicBool::new(false),
         pill_screen: Mutex::new(None),
+        mic_heard: AtomicBool::new(false),
+        mic_opened_ms: AtomicU64::new(0),
     });
     note_version(&shared, took_over);
 
@@ -394,6 +404,7 @@ fn tray_menu(
     app: &AppHandle,
     update: Option<&str>,
     note_running: bool,
+    has_last: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", "Open local-stt", true, None::<&str>)?;
     let note = if note_running {
@@ -401,6 +412,21 @@ fn tray_menu(
     } else {
         MenuItem::with_id(app, "note-start", "New Note", true, None::<&str>)?
     };
+    // The labels name no words, so the menu never shows what was dictated.
+    let copy = MenuItem::with_id(
+        app,
+        "copy-last",
+        "Copy Last Dictation",
+        has_last,
+        None::<&str>,
+    )?;
+    let paste = MenuItem::with_id(
+        app,
+        "paste-last",
+        "Paste Last Dictation",
+        has_last,
+        None::<&str>,
+    )?;
     let check = MenuItem::with_id(app, "check", "Check for Updates...", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit local-stt", true, None::<&str>)?;
@@ -411,10 +437,12 @@ fn tray_menu(
             let sep_top = PredefinedMenuItem::separator(app)?;
             Menu::with_items(
                 app,
-                &[&install, &sep_top, &open, &note, &check, &sep, &quit],
+                &[
+                    &install, &sep_top, &open, &note, &copy, &paste, &check, &sep, &quit,
+                ],
             )
         }
-        None => Menu::with_items(app, &[&open, &note, &check, &sep, &quit]),
+        None => Menu::with_items(app, &[&open, &note, &copy, &paste, &check, &sep, &quit]),
     }
 }
 
@@ -426,16 +454,36 @@ pub fn refresh_update_menu(app: &AppHandle) {
         .filter(|u| u.available && u.latest != cfg.skip_update)
         .and_then(|u| u.latest.clone());
     let running = lock(&s.note).is_some();
+    let has_last = last_dictation(&cfg).is_some();
     if let (Some(tray), Ok(menu)) = (
         app.tray_by_id("tray"),
-        tray_menu(app, offer.as_deref(), running),
+        tray_menu(app, offer.as_deref(), running, has_last),
     ) {
         let _ = tray.set_menu(Some(menu));
     }
 }
 
+/// The newest dictation that has words; a failed one is saved empty.
+fn newest_copyable(entries: &[history::Entry]) -> Option<&history::Entry> {
+    entries.iter().find(|e| e.ok && !e.text.is_empty())
+}
+
+/// The newest saved dictation, none when History is off or empty.
+fn last_dictation(cfg: &Config) -> Option<history::Entry> {
+    if !cfg.save_history {
+        return None;
+    }
+    let entries = history::read_newest_first(&paths::history_path(), LAST_LOOKBACK).ok()?;
+    newest_copyable(&entries).cloned()
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let menu = tray_menu(app, None, false)?;
+    let menu = tray_menu(
+        app,
+        None,
+        false,
+        last_dictation(&shared(app).config()).is_some(),
+    )?;
     TrayIconBuilder::with_id("tray")
         .icon_templated(tauri::include_image!("icons/tray.png"))
         .tooltip(tray_tooltip(&shared(app)))
@@ -456,10 +504,74 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "note-stop" => {
                 let _ = crate::notes::session::stop(app);
             }
+            "copy-last" => run_last_dictation(app.clone(), LastAction::Copy),
+            "paste-last" => run_last_dictation(app.clone(), LastAction::Paste),
             _ => {}
         })
         .build(app)?;
+    // The enabled state follows History, which changes from the window, a dictation or Settings.
+    let listener = app.clone();
+    app.listen("history-changed", move |_| {
+        let app = listener.clone();
+        std::thread::spawn(move || refresh_update_menu(&app));
+    });
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LastAction {
+    Copy,
+    Paste,
+}
+
+// Waits for the tray menu to close and the previous window to take focus back.
+const MENU_CLOSE_MS: u64 = 300;
+
+// Off the menu thread: a paste waits for focus and a clipboard write can be busy.
+fn run_last_dictation(app: AppHandle, action: LastAction) {
+    std::thread::spawn(move || {
+        let s = shared(&app);
+        // The pill and the clipboard belong to the dictation under way.
+        if s.dictating.load(Ordering::SeqCst) || s.final_pending.load(Ordering::SeqCst) {
+            diag::log("tray copy or paste skipped: a dictation is under way");
+            return;
+        }
+        let cfg = s.config();
+        let Some(entry) = last_dictation(&cfg) else {
+            show_overlay(&app, "warning", "No saved dictation", None);
+            hide_overlay_after(&app, 3_000);
+            return;
+        };
+        match action {
+            LastAction::Copy => match clipboard::write_private_retrying(&entry.text) {
+                Ok(()) => {
+                    diag::log("last dictation copied from the menu");
+                    show_overlay(&app, "done", "Copied", None);
+                    hide_overlay_after(&app, 700);
+                }
+                Err(e) => {
+                    diag::log(&format!("clipboard write failed: {e}"));
+                    fail(&app, "Copy failed. Try again", cfg.sounds);
+                }
+            },
+            LastAction::Paste => {
+                std::thread::sleep(Duration::from_millis(MENU_CLOSE_MS));
+                // Choosing Paste is a request to paste, whatever the automatic paste setting says.
+                let mut cfg = cfg;
+                cfg.paste = true;
+                match write_and_paste(&cfg, &entry.text, false) {
+                    Ok(done) => {
+                        diag::log("last dictation pasted from the menu");
+                        show_paste_result(&app, &cfg, done, false);
+                    }
+                    Err(e) => {
+                        diag::log(&format!("clipboard write failed: {e}"));
+                        fail(&app, "Copy failed. Try again", cfg.sounds);
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn tray_tooltip(shared: &Shared) -> String {
@@ -907,9 +1019,9 @@ fn start_hotkey(app: &AppHandle) {
     install_hook(app);
     if !allowed {
         set_tray_problem(app, "allow Accessibility in System Settings");
-        watch_accessibility(app.clone());
     }
     if cfg!(target_os = "macos") {
+        watch_accessibility(app.clone(), allowed);
         watch_fn_key(app.clone());
     }
 }
@@ -983,18 +1095,42 @@ fn build_fingerprint() -> String {
     format!("{}-{len}-{secs}", env!("CARGO_PKG_VERSION"))
 }
 
-// Accessibility granted while running takes effect at once: the keyboard hook is rebuilt with full rights.
-fn watch_accessibility(app: AppHandle) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TrustChange {
+    Same,
+    Lost,
+    Gained,
+}
+
+fn trust_change(was: bool, now: bool) -> TrustChange {
+    match (was, now) {
+        (true, false) => TrustChange::Lost,
+        (false, true) => TrustChange::Gained,
+        _ => TrustChange::Same,
+    }
+}
+
+// Watched for the whole session: a grant takes effect at once, and a revoke shows as a problem instead of a dead shortcut.
+fn watch_accessibility(app: AppHandle, mut trusted: bool) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
-        if hotkey::accessibility_ok(false) {
-            diag::log("accessibility: allowed now; keyboard hook restarted");
-            drop(lock(&shared(&app).hook).take());
-            install_hook(&app);
-            refresh_tray(&app);
-            let _ = app.emit("permissions-changed", ());
-            return;
+        let now = hotkey::accessibility_ok(false);
+        match trust_change(trusted, now) {
+            TrustChange::Gained => {
+                diag::log("accessibility: allowed now; keyboard hook restarted");
+                drop(lock(&shared(&app).hook).take());
+                install_hook(&app);
+                refresh_tray(&app);
+                let _ = app.emit("permissions-changed", ());
+            }
+            TrustChange::Lost => {
+                diag::log("accessibility: no longer allowed");
+                set_tray_problem(&app, "allow Accessibility in System Settings");
+                let _ = app.emit("permissions-changed", ());
+            }
+            TrustChange::Same => {}
         }
+        trusted = now;
     });
 }
 
@@ -1088,14 +1224,41 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
         let mut partial_in_flight = false;
         let mut last_partial_ms = 0u64;
         let mut last_follow_ms = 0u64;
+        // When this recording showed the no-sound warning, and whether the pill went back to Recording.
+        let mut mic_warned_at: Option<u64> = None;
+        let mut mic_warning_cleared = false;
         loop {
             let msg = rx.recv_timeout(Duration::from_millis(200));
             let now = now_ms();
             if crate::instance::take_show_request(&paths::data_dir()) {
                 show_main(&app);
             }
+            if machine.recording_since().is_none() {
+                mic_warned_at = None;
+                mic_warning_cleared = false;
+            }
             if let (Some(r), Some(since)) = (recorder.as_ref(), machine.recording_since()) {
                 let cfg = shared(&app).config();
+                let s = shared(&app);
+                let opened = s.mic_opened_ms.load(Ordering::Relaxed);
+                let heard = s.mic_heard.load(Ordering::Relaxed);
+                let open_for = now.saturating_sub(opened);
+                if mic_warning_due(open_for, opened != 0, heard, mic_warned_at.is_some()) {
+                    mic_warned_at = Some(now);
+                    diag::log("recording: the microphone has delivered no sound");
+                    show_overlay(&app, "warning", "No sound from the microphone", None);
+                } else if let Some(at) = mic_warned_at.filter(|_| !mic_warning_cleared) {
+                    // The warning pill hides itself after 3 s; the recording goes on, so the pill comes back first.
+                    if now.saturating_sub(at) >= MIC_WARNING_SHOW_MS {
+                        mic_warning_cleared = true;
+                        let label = if machine.is_hands_free() {
+                            "Hands-free"
+                        } else {
+                            "Recording"
+                        };
+                        show_overlay(&app, "recording", label, Some(since));
+                    }
+                }
                 if cfg.show_overlay && now.saturating_sub(last_follow_ms) >= FOLLOW_EVERY_MS {
                     last_follow_ms = now;
                     follow_focus(&app);
@@ -1221,6 +1384,9 @@ fn apply(
             let level_app = app.clone();
             let last = Mutex::new(Instant::now() - Duration::from_secs(1));
             let on_level = Box::new(move |level: f32| {
+                if heard_sound(level) {
+                    shared(&level_app).mic_heard.store(true, Ordering::Relaxed);
+                }
                 let mut t = lock(&last);
                 if t.elapsed() >= Duration::from_millis(33) {
                     *t = Instant::now();
@@ -1231,15 +1397,23 @@ fn apply(
             let _ = app.emit("live-reset", json!({}));
             // Paired with "recording started", this times a slow microphone (Bluetooth headsets).
             diag::log("recording: opening the microphone");
+            let s = shared(app);
+            s.mic_heard.store(false, Ordering::Relaxed);
+            s.mic_opened_ms.store(0, Ordering::Relaxed);
+            let opened = Instant::now();
             match Recorder::start(cfg.microphone.as_deref(), on_level) {
                 Ok(r) => {
                     *recorder = Some(r);
+                    s.mic_opened_ms.store(now_ms(), Ordering::Relaxed);
                     let label = if machine.is_hands_free() {
                         "Hands-free"
                     } else {
                         "Recording"
                     };
-                    diag::log(&format!("recording started ({label})"));
+                    diag::log(&format!(
+                        "recording started ({label}), microphone opened in {} ms",
+                        opened.elapsed().as_millis()
+                    ));
                     show_overlay(app, "recording", label, Some(now));
                 }
                 Err(e) => {
@@ -1443,20 +1617,56 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
             return fail(app, &e, cfg.sounds);
         }
     };
+    let done = match write_and_paste(&cfg, &text, salvaged) {
+        Ok(done) => done,
+        Err(e) => {
+            diag::log(&format!("clipboard write failed: {e}"));
+            // The words are already transcribed; History is the only place left to keep them.
+            let saved = record(&cfg, &model, &text, duration_ms, true);
+            if saved {
+                let _ = app.emit("history-changed", ());
+            }
+            return fail(app, copy_failed_label(saved), cfg.sounds);
+        }
+    };
+    record(&cfg, &model, &text, duration_ms, true);
+    let _ = app.emit("history-changed", ());
+    // Beside record(), not in it: insights keep counting when history is off.
+    let count_words = cfg.word_insights && english_output(&cfg);
+    let target = lock(&s.target_app).take().filter(|_| cfg.app_insights);
+    crate::insights::record(
+        &crate::localtime::now(),
+        &text,
+        duration_ms,
+        count_words,
+        target.as_deref(),
+    );
+    let _ = app.emit("insights-changed", ());
+    show_paste_result(app, &cfg, done, salvaged);
+}
+
+/// How the paste went after the text reached the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PasteDone {
+    pasted: bool,
+    elevated_target: bool,
+}
+
+// Slow targets (Electron, remote desktop) read the clipboard late; the equality guard keeps a user copy safe.
+const RESTORE_DELAY_MS: u64 = 1500;
+
+fn restore_delay() -> Duration {
+    Duration::from_millis(RESTORE_DELAY_MS)
+}
+
+/// The dictation path after the words are final: clipboard, paste keystroke, restore.
+fn write_and_paste(cfg: &Config, text: &str, salvaged: bool) -> Result<PasteDone, String> {
     let previous = if cfg.restore_clipboard {
-        clipboard::read_text()
+        clipboard::read_saved()
     } else {
         None
     };
-    if let Err(e) = clipboard::write_private_retrying(&text) {
-        diag::log(&format!("clipboard write failed: {e}"));
-        // The words are already transcribed; History is the only place left to keep them.
-        let saved = record(&cfg, &model, &text, duration_ms, true);
-        if saved {
-            let _ = app.emit("history-changed", ());
-        }
-        return fail(app, copy_failed_label(saved), cfg.sounds);
-    }
+    clipboard::write_private_retrying(text)?;
     let mut pasted = !cfg.paste;
     let mut elevated_target = false;
     if cfg.paste && !auto_paste_allowed(salvaged) {
@@ -1489,29 +1699,23 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
         diag::log("copied (paste is off)");
     }
     if let Some(prev) = previous.filter(|_| restore_after(cfg.paste, pasted)) {
-        let ours = text.clone();
+        let ours = text.to_string();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(restore_delay());
             // Never overwrite something the user copied in the meantime.
             if clipboard::read_text().as_deref() == Some(ours.as_str()) {
-                let _ = clipboard::write_private(&prev);
+                let _ = clipboard::restore_private(&prev);
             }
         });
     }
-    record(&cfg, &model, &text, duration_ms, true);
-    let _ = app.emit("history-changed", ());
-    // Beside record(), not in it: insights keep counting when history is off.
-    let count_words = cfg.word_insights && english_output(&cfg);
-    let target = lock(&s.target_app).take().filter(|_| cfg.app_insights);
-    crate::insights::record(
-        &crate::localtime::now(),
-        &text,
-        duration_ms,
-        count_words,
-        target.as_deref(),
-    );
-    let _ = app.emit("insights-changed", ());
-    if pasted {
+    Ok(PasteDone {
+        pasted,
+        elevated_target,
+    })
+}
+
+fn show_paste_result(app: &AppHandle, cfg: &Config, done: PasteDone, salvaged: bool) {
+    if done.pasted {
         let label = if cfg.paste { "Pasted" } else { "Copied" };
         show_overlay(app, "done", label, None);
         hide_overlay_after(app, 700);
@@ -1519,7 +1723,7 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
         show_overlay(
             app,
             "warning",
-            unpasted_label(elevated_target, salvaged, cfg!(windows)),
+            unpasted_label(done.elevated_target, salvaged, cfg!(windows)),
             None,
         );
         hide_overlay_after(app, 3_000);
@@ -1587,6 +1791,20 @@ fn unpasted_label(elevated_target: bool, salvaged: bool, windows: bool) -> &'sta
     } else {
         "Copied. Allow Accessibility to paste"
     }
+}
+
+// Digital silence or near it: a muted or dead microphone, not a quiet room (rms 0.00025).
+const HEARD_LEVEL: f32 = 0.001;
+const NO_SOUND_MS: u64 = 1_500;
+const MIC_WARNING_SHOW_MS: u64 = 2_500;
+
+/// `level` is the recorder's meter: rms times its gain, capped at 1.
+fn heard_sound(level: f32) -> bool {
+    level >= HEARD_LEVEL
+}
+
+fn mic_warning_due(open_for_ms: u64, opened: bool, heard: bool, warned: bool) -> bool {
+    opened && !heard && !warned && open_for_ms >= NO_SOUND_MS
 }
 
 /// True when the entry reached the history file.
@@ -1692,6 +1910,9 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
             std::collections::HashMap::new();
         // The user's own voice, learned from dictations; empty until the voice model exists.
         let mut mine = crate::notes::myvoice::load_from(&crate::notes::myvoice::path());
+        // Note segments that failed to decode, counted until the note finishes.
+        let mut segment_failures = 0u32;
+        let mut logged_no_engine = false;
         loop {
             let job = match rx.try_recv() {
                 Ok(job @ (Job::NoteSegment { .. } | Job::NoteFinish { .. })) => {
@@ -1833,6 +2054,10 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     if !learn {
                         mine = crate::notes::myvoice::Profile::default();
                     }
+                    if engine.is_none() && !logged_no_engine {
+                        logged_no_engine = true;
+                        diag::log("note segment skipped: no speech model loaded");
+                    }
                     if let Some(e) = engine.as_ref() {
                         let samples = pcm.len();
                         // whisper.cpp returns nothing for under a second of audio; quiet padding fixes that.
@@ -1840,7 +2065,19 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                         if padded.len() < 17_600 {
                             padded.resize(17_600, 0.0);
                         }
-                        if let Ok(text) = e.transcribe(&padded, &opts) {
+                        let decoded = e.transcribe(&padded, &opts);
+                        if let Err(err) = &decoded {
+                            // The engine's error text holds no speech, only the cause.
+                            diag::log(&format!("note segment not transcribed: {err}"));
+                            segment_failures += 1;
+                            if segment_notice_due(segment_failures) {
+                                let _ = app.emit(
+                                    "notice",
+                                    json!({ "message": "Some speech could not be transcribed in this note." }),
+                                );
+                            }
+                        }
+                        if let Ok(text) = decoded {
                             let kept = crate::notes::session::add_segment(
                                 &app, &id, speaker, start_ms, samples, &text,
                             );
@@ -1865,6 +2102,8 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     }
                 }
                 Job::NoteFinish { id, ended_ms } => {
+                    segment_failures = 0;
+                    logged_no_engine = false;
                     let lines = voiced.remove(&id).unwrap_or_default();
                     let user = crate::app::shared_of(&app).config().user_name;
                     let heads = crate::notes::callnames::head_count(&id, user.as_deref());
@@ -1876,7 +2115,32 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
     });
 }
 
-/// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is dropped.
+// The note says so once, at the third segment that could not be decoded.
+const SEGMENT_NOTICE_AT: u32 = 3;
+
+fn segment_notice_due(failures: u32) -> bool {
+    failures == SEGMENT_NOTICE_AT
+}
+
+/// What to do with a transcript that may only repeat the words list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Echo {
+    Keep,
+    /// A live preview: not worth a second pass, shown as nothing.
+    Drop,
+    /// The final pass: decode the same audio again without the list.
+    Redecode,
+}
+
+fn echo_action(echoed: bool, preview: bool) -> Echo {
+    match (echoed, preview) {
+        (false, _) => Echo::Keep,
+        (true, true) => Echo::Drop,
+        (true, false) => Echo::Redecode,
+    }
+}
+
+/// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is decoded again without it.
 fn transcribe_with_words(
     engine: &Engine,
     pcm: &[f32],
@@ -1896,14 +2160,14 @@ fn transcribe_with_words(
         (Ok(text), Some(_)) => crate::format::echoes_prompt(text, &entries),
         _ => false,
     };
-    if !echoed {
-        return result;
+    match echo_action(echoed, preview) {
+        Echo::Keep => result,
+        Echo::Drop => Ok(String::new()),
+        Echo::Redecode => {
+            diag::log("transcript only repeated the words list; decoded again without it");
+            engine.transcribe(pcm, opts)
+        }
     }
-    // Previews run every second; only the final pass is worth a log line.
-    if !preview {
-        diag::log("transcript only repeated the words list, dropped");
-    }
-    Ok(String::new())
 }
 
 // Re-checks the pinned checksum once per run, so a damaged or swapped file is never parsed.
@@ -1918,7 +2182,11 @@ fn verify_model(
     let actual =
         download::sha256_file(path).map_err(|e| format!("cannot read the model file: {e}"))?;
     if !actual.eq_ignore_ascii_case(models::info(id).sha256) {
-        return Err("Model file damaged. Re-download it in the Model tab.".into());
+        // Not loaded yet, so Windows can delete it; the Model tab then offers the download again.
+        if let Err(e) = std::fs::remove_file(path) {
+            diag::log(&format!("damaged model file could not be removed: {e}"));
+        }
+        return Err("Model file damaged and removed. Download it again in the Model tab.".into());
     }
     verified.push(id);
     Ok(())
@@ -2201,5 +2469,104 @@ mod tests {
         assert!(unpasted_label(false, true, true).contains("Ctrl+V"));
         assert!(unpasted_label(false, true, false).contains("Cmd+V"));
         assert!(unpasted_label(false, true, true).contains("Mic lost"));
+    }
+
+    fn entry(text: &str, ok: bool) -> history::Entry {
+        history::Entry {
+            id: 1,
+            ts_ms: 1,
+            text: text.to_string(),
+            duration_ms: 1,
+            model: "m".to_string(),
+            ok,
+        }
+    }
+
+    #[test]
+    fn the_newest_copyable_dictation_skips_failed_and_empty_ones() {
+        let entries = [
+            entry("", false),
+            entry("", true),
+            entry("hello", true),
+            entry("old", true),
+        ];
+        assert_eq!(
+            newest_copyable(&entries).map(|e| e.text.as_str()),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn no_copyable_dictation_in_an_empty_or_all_failed_history() {
+        assert!(newest_copyable(&[]).is_none());
+        assert!(newest_copyable(&[entry("", false)]).is_none());
+        assert!(newest_copyable(&[entry("text of a failed row", false)]).is_none());
+    }
+
+    #[test]
+    fn a_pure_echo_is_decoded_again_in_the_final_pass_and_dropped_in_a_preview() {
+        assert_eq!(echo_action(true, false), Echo::Redecode);
+        assert_eq!(echo_action(true, true), Echo::Drop);
+        assert_eq!(echo_action(false, false), Echo::Keep);
+        assert_eq!(echo_action(false, true), Echo::Keep);
+    }
+
+    #[test]
+    fn the_clipboard_comes_back_no_sooner_than_a_second_after_the_paste() {
+        assert!(restore_delay() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn accessibility_changes_are_told_apart() {
+        assert_eq!(trust_change(true, false), TrustChange::Lost);
+        assert_eq!(trust_change(false, true), TrustChange::Gained);
+        assert_eq!(trust_change(true, true), TrustChange::Same);
+        assert_eq!(trust_change(false, false), TrustChange::Same);
+    }
+
+    #[test]
+    fn the_note_notice_comes_once_at_the_third_failure() {
+        assert!(!segment_notice_due(1) && !segment_notice_due(2));
+        assert!(segment_notice_due(3));
+        assert!(!segment_notice_due(4));
+    }
+
+    #[test]
+    fn a_dead_microphone_is_flagged_after_one_and_a_half_seconds_once() {
+        assert!(!mic_warning_due(1_499, true, false, false));
+        assert!(mic_warning_due(1_500, true, false, false));
+        assert!(
+            !mic_warning_due(5_000, true, true, false),
+            "sound was heard"
+        );
+        assert!(!mic_warning_due(5_000, true, false, true), "already warned");
+        assert!(!mic_warning_due(5_000, false, false, false), "not open yet");
+    }
+
+    #[test]
+    fn only_digital_silence_counts_as_no_sound() {
+        assert!(!heard_sound(0.0));
+        assert!(!heard_sound(0.0005));
+        assert!(
+            heard_sound(0.01),
+            "room noise at rms 0.0025 is a live microphone"
+        );
+    }
+
+    #[test]
+    fn a_damaged_model_is_removed_and_an_unreadable_one_is_kept() {
+        let dir = std::env::temp_dir().join(format!("lstt-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let damaged = dir.join("damaged.bin");
+        std::fs::write(&damaged, b"not the pinned model").unwrap();
+        let mut verified = Vec::new();
+        let err = verify_model(&damaged, ModelId::Small, &mut verified).unwrap_err();
+        assert!(err.contains("removed"));
+        assert!(!damaged.exists());
+        assert!(verified.is_empty());
+        let missing = dir.join("missing.bin");
+        let err = verify_model(&missing, ModelId::Small, &mut verified).unwrap_err();
+        assert!(err.contains("cannot read"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

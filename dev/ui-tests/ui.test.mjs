@@ -105,6 +105,13 @@ const calls = (page) => page.evaluate(() => window.__calls.slice());
   await page.waitForTimeout(550); // about 3.15 s
   check("warning faded out by ~3 s", (await ov.getAttribute("data-visible")) === "false");
 
+  // no sound: a warning mid-recording, then Recording comes back before the warning's 3 s fade
+  await btn("No Sound").click();
+  check("no-sound warning shows its label", (await reach("warning")) && await live.locator(".ov-label", { hasText: "No sound from the microphone" }).waitFor({ state: "attached", timeout: 3000 }).then(() => true, () => false));
+  check("recording comes back after the no-sound warning", await reach("recording"));
+  await page.waitForTimeout(1500); // past the warning's own 3 s hide
+  check("the pill stays up after the no-sound warning", (await ov.getAttribute("data-visible")) === "true" && (await ov.getAttribute("data-state")) === "recording" && (await live.locator(".ov-label").textContent()) === "Recording");
+
   // positioning: no timer, no auto-hide, grab cursor
   await btn("Move Pill").click();
   await page.waitForTimeout(500);
