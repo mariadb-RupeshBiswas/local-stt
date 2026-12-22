@@ -29,6 +29,12 @@ fn is_altgr_ctrl(vk: u32, scan_code: u32) -> bool {
     vk == VK_LCONTROL && scan_code & ALTGR_FAKE_CTRL != 0
 }
 
+// Keys our own SendInput paste produced carry this tag, so the hook never mistakes them for the user.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_own_injection(extra_info: usize) -> bool {
+    extra_info == crate::output::INJECTED_EXTRA_INFO
+}
+
 fn modifier_of(vk: u32) -> Option<Modifier> {
     match vk {
         VK_SHIFT | VK_LSHIFT | VK_RSHIFT => Some(Modifier::Shift),
@@ -39,12 +45,13 @@ fn modifier_of(vk: u32) -> Option<Modifier> {
     }
 }
 
-// Names from the combo alphabet; Tab and Delete are named only so validation can refuse them.
+// Names from the combo alphabet; Tab, Delete and Esc are named only so validation and the hook can see them.
 fn key_name(vk: u32) -> String {
     match vk {
         0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map_or_else(String::new, String::from),
         VK_F1..=VK_F24 => format!("F{}", vk - VK_F1 + 1),
         VK_SPACE => "Space".into(),
+        VK_ESCAPE => super::ESCAPE_KEY.into(),
         VK_TAB => "Tab".into(),
         VK_DELETE => "Delete".into(),
         _ => "Other".into(),
@@ -144,7 +151,7 @@ mod imp {
         CTX.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    // Returns true when the key should not reach the focused app (only the hands-free key).
+    // Returns true when the key should not reach the focused app (the hands-free key, and Esc while recording).
     fn on_key(message: u32, vk_code: u32) -> bool {
         let is_down = match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => true,
@@ -171,8 +178,12 @@ mod imp {
         if code == HC_ACTION as i32 {
             // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT valid for this call.
             let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-            if !is_altgr_ctrl(info.vkCode, info.scanCode) && on_key(wparam as u32, info.vkCode) {
-                // A nonzero return stops the hands-free key from reaching the focused app.
+            let ours = is_own_injection(info.dwExtraInfo);
+            if !ours
+                && !is_altgr_ctrl(info.vkCode, info.scanCode)
+                && on_key(wparam as u32, info.vkCode)
+            {
+                // A nonzero return stops that key from reaching the focused app.
                 return 1;
             }
         }
@@ -344,7 +355,15 @@ mod tests {
         assert_eq!(key_name(VK_F1), "F1");
         assert_eq!(key_name(VK_F24), "F24");
         assert_eq!(key_name(VK_SPACE), "Space");
+        assert_eq!(key_name(VK_ESCAPE), "Escape");
         assert_eq!(key_name(0x25), "Other");
+    }
+
+    #[test]
+    fn only_tagged_input_counts_as_our_own() {
+        assert!(is_own_injection(crate::output::INJECTED_EXTRA_INFO));
+        assert!(!is_own_injection(0));
+        assert!(!is_own_injection(crate::output::INJECTED_EXTRA_INFO + 1));
     }
 
     #[test]
