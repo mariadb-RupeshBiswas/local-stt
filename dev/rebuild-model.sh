@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rebuilds one catalog model from OpenAI's own checkpoint and checks it against src/models.rs.
-# Usage: dev/rebuild-model.sh base|small|medium|large-v3 <empty work dir> <whisper-quantize binary>
+# Usage: dev/rebuild-model.sh base|small|medium|large-v3|large-v3-turbo <empty work dir> <whisper-quantize binary>
 set -eu
 model="$1"
 work="$2"
@@ -25,6 +25,11 @@ case "$model" in
     pt_sha=e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb
     file=ggml-large-v3-q5_0.bin qtype=q5_0 stamp=2008
     # The 128-band mel filters for large-v3 arrived with this commit; it also flips one zero's sign in the 80-band set.
+    assets=c5d42560760a05584c1c79546a098287e5a771eb ;;
+  large-v3-turbo)
+    pt_sha=aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a
+    file=ggml-large-v3-turbo-q5_0.bin qtype=q5_0 stamp=2008
+    # Turbo shares large-v3's 128-band mel filters and tokenizer.
     assets=c5d42560760a05584c1c79546a098287e5a771eb ;;
   *)
     echo "unknown model: $model" >&2

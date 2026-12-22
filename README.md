@@ -68,7 +68,7 @@ Every dictation is kept in a local history you can search and copy from. Click S
 
 **Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
 
-**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `base`, `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it. Notes also need the voice model (`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`, from github.com); copy it into the same `models` folder the same way, or the other side of a call stays Others.
+**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `base`, `medium`, `large-v3`, `large-v3-turbo`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it. Notes also need the voice model (`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`, from github.com); copy it into the same `models` folder the same way, or the other side of a call stays Others.
 
 > [!IMPORTANT]
 > **uv is the only thing you install yourself.** You do not need Python: if your computer has none, uv downloads its own copy the first time. Everything else, the speech model and the microphone and Accessibility permissions, is set up inside the app on first run.
@@ -173,6 +173,7 @@ The **Insights** tab shows how dictation is going, kindly and privately:
 - **Workday streak**: days in a row with at least one dictation, Monday to Friday only. Weekends never count and never break it.
 - **Streak freezes**: you start with 5. A missed workday spends one by itself, and every 10 active workdays earns one more (10 at most). When none are left the streak starts again; your longest streak is kept.
 - **Words and speed**: words today, this week and in all, words per minute, and an estimate of the time saved against typing at 40 words a minute.
+- **Your year in words** (1 December to 31 January, for the year that is ending): words, dictations, active days, best month, best day, longest streak, time saved, your top app when App insights is on, and a bar for each month. Built from the daily counts Insights already keeps; nothing new is stored.
 - **This month**: words, active days, your best day, speed, time saved, and the change against last month.
 - **Every day**: a calendar of the last 26 weeks, one square per day, shaded by words.
 - **When you dictate**: words by hour of the day.
@@ -228,6 +229,7 @@ local-stt checks your computer (memory, processor, graphics, free disk) and only
 | Whisper Small (default) | 181 MB | Everyday dictation on any modern laptop | 4 GB RAM |
 | Whisper Medium | 514 MB | Better accuracy, accents, noisy rooms | 8 GB RAM, plus a GPU the app can use (Apple Silicon, or Vulkan on Windows) or 8+ CPU threads |
 | Whisper Large v3 | 1.0 GB | Best accuracy | 16 GB RAM and Apple Silicon |
+| Whisper Large v3 Turbo | 547 MB | Faster than Large v3 with a small loss in accuracy; transcribes only, never translates, so it is never Recommended | 16 GB RAM and Apple Silicon |
 
 Run `local-stt doctor` to see your hardware and which models fit, right in the terminal.
 
@@ -248,13 +250,13 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 
 - **Indian and South Asian languages:** Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Assamese, Nepali, Sindhi, Sanskrit and Sinhala.
 - **Also:** English, Chinese, Spanish, French, German, Arabic, Japanese, Korean, Portuguese, Russian, Indonesian, Swahili and more. The full list is under Settings > **Spoken language**, which detects the language by itself unless you pick one.
-- **Every model speaks every language.** Whisper Base, Small, Medium and Large v3 all handle all 99; the larger models are more accurate, especially for languages with less training data.
+- **Every model speaks every language.** Whisper Base, Small, Medium, Large v3 and Large v3 Turbo all handle all 99; the larger models are more accurate, especially for languages with less training data.
 - **Translation goes into English only.** That is how Whisper is built.
 
 > [!NOTE]
 > **Translating to English can shorten what you said.** English output uses Whisper's built-in translation, which writes its own English version rather than every word, and can leave parts out, most of all in long dictations and with Whisper Small.
 > - For every word, set **Output language** to **Spoken language**.
-> - For better translations, pick Whisper Medium or Large v3 on the Model tab.
+> - For better translations, pick Whisper Medium or Large v3 on the Model tab. Large v3 Turbo is not trained to translate; with English output on, the Model tab marks it **Not for translation**.
 > - If a long translated dictation comes back short, try shorter pieces.
 
 

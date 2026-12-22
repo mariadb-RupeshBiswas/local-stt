@@ -454,7 +454,12 @@
           sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
           reasons: winReasons
             ? ["Needs 16 GB RAM, this PC has 8 GB", "Needs a GPU this app can use; not yet on Windows"]
-            : ["Needs 16 GB RAM, this Mac has 8 GB", "Free disk space could not be read"] }
+            : ["Needs 16 GB RAM, this Mac has 8 GB", "Free disk space could not be read"] },
+        { id: "large-v3-turbo", label: "Large v3 Turbo", size_mb: 547, supported: false, recommended: false, downloaded: false, translates: false,
+          sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+          reasons: winReasons
+            ? ["Needs 16 GB RAM, this PC has 8 GB", "Needs a GPU this app can use; not yet on Windows"]
+            : ["Needs 16 GB RAM, this Mac has 8 GB"] }
       ],
       hardware: winReasons
         ? { os: "Windows 11", arch: "x86_64", cpu: "Intel Core i5-1135G7", threads: 8, ram_gb: ram, gpu: "Intel Iris Xe Graphics", gpu_accel: params.get("gpu") === "1", free_disk_gb: 212.4, cpu_missing: params.get("oldcpu") === "1" ? ["AVX2", "FMA"] : [] }
@@ -546,6 +551,14 @@
         : { month: "2026-10", words: 6240, dictations: 212, activeDays: 11, wpm: 128, minutesSaved: 107, bestDay: "2026-10-08", bestDayWords: 920, wordsLastMonth: 5200 },
       calendar: calendarDays(),
       apps: params.get("apps") === "off" ? null : [{ name: "Slack", words: 6200 }, { name: "Google Chrome", words: 4100 }, { name: "Mail", words: 2300 }, { name: "Visual Studio Code", words: 1400 }, { name: "Notes", words: 400 }],
+      // ?insights=year is a whole year, yearpartial one that began in August
+      year: mode === "year"
+        ? { year: 2026, words: 61200, dictations: 2310, activeDays: 182, bestMonth: "2026-03", bestMonthWords: 7400, bestDay: "2026-03-17", bestDayWords: 1260, longestStreak: 41, minutesSaved: 1290, topApp: params.get("apps") === "off" ? null : params.get("topapp") === "long" ? "Microsoft Visual Studio Code Insiders Edition" : "Slack",
+            months: [3100, 4200, 7400, 5100, 6000, 4800, 2900, 3600, 5900, 6700, 6300, 5200] }
+        : mode === "yearpartial"
+          ? { year: 2026, words: 900, dictations: 12, activeDays: 5, bestMonth: "2026-11", bestMonthWords: 600, bestDay: "2026-11-20", bestDayWords: 300, longestStreak: 1, minutesSaved: 14, topApp: null,
+              months: [null, null, null, null, null, null, null, 100, 0, 200, 600, 0] }
+          : null,
       milestones: [{ words: 1000, reachedOn: "2026-10-02" }, { words: 10000, reachedOn: "2026-10-09" }, { words: 50000, reachedOn: null }, { words: 100000, reachedOn: null }, { words: 250000, reachedOn: null }, { words: 1000000, reachedOn: null }]
     };
   }

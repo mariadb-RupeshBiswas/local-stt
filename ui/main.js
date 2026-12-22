@@ -603,6 +603,8 @@
       S.config = Object.assign({}, S.config, change);
       syncSettings();
       renderHistoryEmptyHint();
+      // the Not for translation tag follows Output language
+      if (change.translate !== undefined) renderModels();
       return Promise.resolve(invoke("set_config", { patch: change })).then(function (saved) {
         if (saved && typeof saved === "object") S.config = saved;
         if (change.autostart !== undefined) S.autostartEnabled = !!S.config.autostart;
@@ -614,6 +616,7 @@
         S.config = before;
         syncSettings();
         renderHistoryEmptyHint();
+        if (change.translate !== undefined) renderModels();
         toast("Couldn't save: " + errText(err));
       });
     }
@@ -1889,7 +1892,8 @@
       var badges = h("span", { class: "badges" },
         fit.recommended ? h("span", { class: "tag tag-blue", text: "Recommended" }) : null,
         fit.downloaded ? h("span", { class: "tag tag-green", text: "Downloaded" }) : null,
-        disabled ? h("span", { class: "tag tag-grey", text: "Not supported" }) : null
+        disabled ? h("span", { class: "tag tag-grey", text: "Not supported" }) : null,
+        fit.translates === false && !(S.config && S.config.translate === false) ? h("span", { class: "tag tag-grey", text: "Not for translation" }) : null
       );
 
       var detail = null;
@@ -3414,6 +3418,45 @@
         h("div", { class: "ins-line", text: line }));
     }
 
+    // one bar per month, January first; a month before Insights began shows as a dashed baseline
+    function yearStrip(months) {
+      var list = Array.isArray(months) && months.length === 12 ? months : [];
+      var peak = 0;
+      list.forEach(function (n) { if (isNum(n) && n > peak) peak = n; });
+      var best = peak > 0 ? list.indexOf(peak) : -1;
+      var bars = h("div", { class: "hours ymonths", role: "img", "aria-label": "Words by month." + (best >= 0 ? " Busiest month: " + MONTH_NAMES[best] + ", " + num(peak) + " words." : " No data yet.") });
+      for (var i = 0; i < 12; i++) {
+        var n = list[i];
+        var bar = h("i", { class: "hour" + (isNum(n) ? "" : " ymonth-none"), title: MONTH_NAMES[i] + ": " + (isNum(n) ? num(n) + " words" : "-") });
+        bar.style.height = (isNum(n) && peak > 0 ? Math.max(2, Math.round(n / peak * 64)) : 2) + "px";
+        bars.appendChild(bar);
+      }
+      var axis = h("div", { class: "hours-axis ymonths-axis", "aria-hidden": "true" });
+      MONTH_NAMES.forEach(function (name) { axis.appendChild(h("span", { text: name.charAt(0) })); });
+      return h("div", {}, bars, axis);
+    }
+
+    function yearCard(y, typingWpm, appsOn) {
+      var mi = monthIndex(y.bestMonth);
+      var best = y.bestDay ? shortDate(y.bestDay).replace(/, \d{4}$/, "") : "-";
+      var streak = isNum(y.longestStreak) ? num(y.longestStreak) + (y.longestStreak === 1 ? " workday" : " workdays") : "-";
+      var cells = [
+        stat(mi < 0 ? "-" : MONTH_NAMES[mi], isNum(y.bestMonthWords) ? "Best month, " + num(y.bestMonthWords) + " words" : "Best month"),
+        stat(best, isNum(y.bestDayWords) ? "Best day, " + num(y.bestDayWords) + " words" : "Best day"),
+        stat(duration(y.minutesSaved), "Time saved")
+      ];
+      if (appsOn) cells.push(stat(typeof y.topApp === "string" && y.topApp ? y.topApp : "-", "Top app"));
+      return h("div", { class: "card ins-card year-card" },
+        h("div", { class: "stats stats-4" },
+          stat(num(y.words), "Words"),
+          stat(num(y.dictations), "Dictations"),
+          stat(num(y.activeDays), "Active days"),
+          stat(streak, "Longest streak")),
+        h("div", { class: "stats " + (appsOn ? "stats-4" : "stats-3") }, cells),
+        yearStrip(y.months),
+        h("div", { class: "ins-line", text: "Time saved is estimated against typing at " + num(typingWpm) + " words a minute" }));
+    }
+
     // GitHub-style squares: one column per week, Monday on top; shade is the day's share of the busiest day
     function calendarCard(days) {
       var list = Array.isArray(days) ? days : [];
@@ -3539,6 +3582,10 @@
       } else {
         var t = v.totals || {};
         var sp = v.speed || {};
+        if (v.year && typeof v.year === "object") {
+          insightsPanel.appendChild(insightsTitle("Your " + (isNum(v.year.year) ? v.year.year : "year") + " in words"));
+          insightsPanel.appendChild(yearCard(v.year, sp.typingWpm, Array.isArray(v.apps)));
+        }
         insightsPanel.appendChild(insightsTitle("Workday streak"));
         insightsPanel.appendChild(streakCard(v));
         insightsPanel.appendChild(insightsTitle("Words"));
