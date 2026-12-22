@@ -1049,7 +1049,14 @@ mod tests {
         std::fs::write(&p, CONFIG_0_16_0).unwrap();
         let old: Map<String, Value> = serde_json::from_str(CONFIG_0_16_0).unwrap();
         let defaults = default_fields();
-        let added = ["builtin_microphone", "history_keep_days", "notes_keep_days"];
+        let added = [
+            "builtin_microphone",
+            "history_keep_days",
+            "notes_keep_days",
+            "double_tap_hands_free",
+            "press_enter_to_send",
+            "spoken_commands",
+        ];
         let mut known: Vec<&String> = defaults
             .keys()
             .filter(|k| !added.contains(&k.as_str()))
