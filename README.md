@@ -187,7 +187,7 @@ Insights keep totals only (counts per day, the 200 words you use most, words per
 
 ## Settings
 
-Open the app from the menu bar or tray icon. The same menu has **Copy Last Dictation** and **Paste Last Dictation**, which take your newest saved dictation from History (both are greyed out when History is off or empty).
+Open the app from the menu bar or tray icon. The same menu has **Copy Last Dictation** and **Paste Last Dictation**, which take your newest saved dictation from History (both are greyed out when History is off or empty). On Windows, Paste Last Dictation copies it and asks you to press Ctrl+V.
 
 ![Settings, light and dark](https://raw.githubusercontent.com/mariadb-RupeshBiswas/local-stt/main/docs/screenshots/main-settings.png)
 
