@@ -3010,6 +3010,11 @@
       var dictation = card([
         pushRow(),
         settingRow("Hands-free", "Press once to start listening, again to stop. Adding the extra key while holding push to talk switches to hands-free.", freeKey.el),
+        settingRow("Double-tap to keep listening", "Tap push to talk twice quickly to keep listening without holding. Tap it once more to stop.", addSync(toggle({
+          label: "Double-tap to keep listening",
+          value: function () { return cfg().double_tap_hands_free === true; },
+          onChange: function (v) { patchConfig({ double_tap_hands_free: v }); }
+        }))),
         outputLanguageRow(),
         spokenLanguageRow()
       ]);

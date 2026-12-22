@@ -18,8 +18,8 @@ steps to reproduce and the impact you see.
 | Resource | Why | When |
 |---|---|---|
 | System audio (what the computer plays) | Transcribe the other side of a call as Others | Only between New Note and Stop; never written to disk |
-| Microphone | Record your speech | Only while the push-to-talk shortcut is held, or between the two presses of the hands-free shortcut; and for 2 seconds when you click Test Microphone in setup (nothing kept but whether it heard you) |
-| Keyboard events | Detect the shortcut | Always while running; only the keys currently held are kept in memory to match the shortcut, never recorded, stored or sent. One key is held back from the focused app: the hands-free key (Space by default), and only while its exact modifiers are down |
+| Microphone | Record your speech | Only while the push-to-talk shortcut is held, or between the two presses of the hands-free shortcut (or a double tap and the next tap of push-to-talk, when Double-tap to keep listening is on); with Double-tap on, a short tap keeps the microphone open for about half a second more, and that audio is discarded unless a second tap follows; and for 2 seconds when you click Test Microphone in setup (nothing kept but whether it heard you) |
+| Keyboard events | Detect the shortcut | Always while running; only the keys currently held are kept in memory to match the shortcut, never recorded, stored or sent. Two keys are held back from the focused app: the hands-free key (Space by default), only while its exact modifiers are down, and Esc, only while a recording runs (Esc then cancels it) |
 | Synthetic paste keystroke | Type the text for you | After each dictation, when Paste is on |
 | Clipboard (write, marked private) | Hand over the text; clipboard managers, Windows clipboard history and cloud clipboard skip it. macOS Universal Clipboard may still share it with your own nearby devices when Handoff is on | After each dictation |
 | Network | Download a model from `huggingface.co/ggerganov/whisper.cpp` (the whisper.cpp author's repository) over HTTPS | First run and when you choose another model |

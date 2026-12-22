@@ -47,7 +47,7 @@ uvx local-stt
 2. Speak. A small glass recording pill shows a red dot and your live microphone level, with a live preview of your words above it.
 3. Let go. Your words are transcribed on your laptop, tidied, copied to the clipboard and pasted where your cursor is.
 
-**Hands-free:** press **Fn + Shift + Space** (Windows: **Ctrl + Alt + Space**) to start listening, and press it again to stop. Already holding push-to-talk? Add Space to switch to hands-free without stopping. **Esc** cancels either way. A single recording stops and pastes after 5 minutes.
+**Hands-free:** press **Fn + Shift + Space** (Windows: **Ctrl + Alt + Space**) to start listening, and press it again to stop. Already holding push-to-talk? Add Space to switch to hands-free without stopping. With **Double-tap to keep listening** on in Settings, tap push-to-talk twice quickly to keep listening, and tap it once more to stop. **Esc** cancels either way, and while you record it does not also reach the app you are in. A single recording stops and pastes after 5 minutes.
 
 Every dictation is kept in a local history you can search and copy from. Click Select to tick the ones you no longer need (one, a whole day, or all of them) and delete them, or switch history off.
 
@@ -190,6 +190,7 @@ Open the app from the menu bar or tray icon.
 |---|---|---|
 | Push to talk | Hold to talk, release to paste. Any combo with at least one modifier | Fn + Shift (Mac), Ctrl + Alt (Windows) |
 | Hands-free | Press once to start listening, again to stop; can be turned off | Fn + Shift + Space (Mac), Ctrl + Alt + Space (Windows) |
+| Double-tap to keep listening | Tap push to talk twice within half a second to keep listening hands-free; tap it once more to stop | Off |
 | Output language | English (translate) or keep the language you spoke; see [Languages](#languages) | English |
 | Spoken language | Auto-detect or a fixed language | Auto-detect |
 | Paste | Paste into the focused app, or only copy to the clipboard | Paste |
