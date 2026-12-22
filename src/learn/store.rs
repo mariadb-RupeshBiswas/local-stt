@@ -548,10 +548,19 @@ fn plain(text: &str) -> Vec<String> {
         .collect()
 }
 
-// A fix that only adds or drops an ending ("Kubernetes's", "reports") changes the grammar, not the word.
+// Grammar endings; a fix that only adds or drops one ("reports", "Kubernetes's") changes the grammar, not the word.
+const ENDINGS: [&str; 8] = ["s", "es", "'s", "ed", "d", "ing", "er", "ly"];
+
+// "Claud" to "Claude" or "Sara" to "Sarah" is a spelling, so only these endings count.
 fn inflection_only(fix: &Fix) -> bool {
     let (heard, fixed) = (fix.heard.to_lowercase(), fix.fixed.to_lowercase());
-    heard != fixed && (heard.starts_with(&fixed) || fixed.starts_with(&heard))
+    let (short, long) = if heard.len() <= fixed.len() {
+        (heard, fixed)
+    } else {
+        (fixed, heard)
+    };
+    long.strip_prefix(short.as_str())
+        .is_some_and(|ending| ENDINGS.contains(&ending))
 }
 
 // A mishearing sounds like what was meant or differs only in capitals; anything else is a wording change.
@@ -589,8 +598,8 @@ pub fn sightings_needed(fix: &Fix) -> Option<u32> {
         // "their" to "there" is right only in its sentence; a phrase like "pull request" can still be learned.
         return (heard.len() >= 2).then_some(3);
     }
-    let garbled = heard.len() >= 2 && !heard.iter().any(|w| is_common(w));
-    Some(if garbled { 1 } else { 2 })
+    // Twice at least: one fix can be about one message ("John Smith" to "Jon Smyth" for one person).
+    Some(2)
 }
 
 impl Learned {
@@ -712,8 +721,14 @@ mod tests {
     }
 
     #[test]
-    fn a_garbled_term_is_learned_at_once() {
+    fn a_misheard_term_is_learned_the_second_time() {
         let mut learned = Learned::default();
+        assert_eq!(
+            learned
+                .learn(&[fix("cooper netties", "Kubernetes")], &[])
+                .learned,
+            0
+        );
         let change = learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         assert_eq!(change.learned, 1);
         assert_eq!(learned.rules, vec![rule("cooper netties", "Kubernetes")]);
@@ -721,18 +736,27 @@ mod tests {
     }
 
     #[test]
+    fn a_name_spelled_out_is_not_an_ending() {
+        assert_eq!(sightings_needed(&fix("Claud", "Claude")), Some(2));
+        assert_eq!(sightings_needed(&fix("Sara", "Sarah")), Some(2));
+        assert_eq!(sightings_needed(&fix("report", "reports")), None);
+        assert_eq!(sightings_needed(&fix("Kubernetes", "Kubernetes's")), None);
+        assert_eq!(sightings_needed(&fix("John Smith", "Jon Smyth")), Some(2));
+    }
+
+    #[test]
     fn a_single_misheard_word_needs_two_sightings() {
         let mut learned = Learned::default();
-        assert_eq!(learned.learn(&[fix("rupees", "Rupesh")], &[]).learned, 0);
+        assert_eq!(learned.learn(&[fix("pria", "Priya")], &[]).learned, 0);
         assert!(learned.rules.is_empty());
-        assert_eq!(learned.learn(&[fix("Rupees", "Rupesh")], &[]).learned, 1);
-        assert_eq!(learned.rules, vec![rule("Rupees", "Rupesh")]);
+        assert_eq!(learned.learn(&[fix("Pria", "Priya")], &[]).learned, 1);
+        assert_eq!(learned.rules, vec![rule("Pria", "Priya")]);
     }
 
     #[test]
     fn the_same_fix_twice_in_one_paste_counts_once() {
         let mut learned = Learned::default();
-        let twice = [fix("rupees", "Rupesh"), fix("Rupees", "Rupesh")];
+        let twice = [fix("pria", "Priya"), fix("Pria", "Priya")];
         assert_eq!(learned.learn(&twice, &[]).learned, 0);
         assert_eq!(learned.seen[0].count, 1);
     }
@@ -740,8 +764,8 @@ mod tests {
     #[test]
     fn a_different_fix_for_the_same_words_starts_the_count_over() {
         let mut learned = Learned::default();
-        learned.learn(&[fix("rupees", "Rupesh")], &[]);
-        learned.learn(&[fix("rupees", "Rupash")], &[]);
+        learned.learn(&[fix("pria", "Priya")], &[]);
+        learned.learn(&[fix("pria", "Preya")], &[]);
         assert!(learned.rules.is_empty());
         assert_eq!(learned.seen.len(), 1);
         assert_eq!(learned.seen[0].count, 1);
@@ -767,7 +791,7 @@ mod tests {
     fn how_often_a_fix_must_be_seen_depends_on_the_words() {
         assert_eq!(
             sightings_needed(&fix("pole request", "pull request")),
-            Some(1)
+            Some(2)
         );
         assert_eq!(sightings_needed(&fix("get hub", "GitHub")), Some(2));
         let everyday = [fix("see you their", "see you there")];
@@ -808,17 +832,19 @@ mod tests {
             learned.learn(&[fix("right", "Wright"), fix("sale", "Seil")], &[]);
         }
         assert!(learned.rules.is_empty());
-        assert_eq!(sightings_needed(&fix("rupees", "Rupesh")), Some(2));
+        assert_eq!(sightings_needed(&fix("pria", "Priya")), Some(2));
     }
 
     #[test]
     fn fixing_what_a_learned_rule_wrote_takes_it_back_for_good() {
         let mut learned = Learned::default();
         learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
+        learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         assert_eq!(learned.rules.len(), 1);
         let change = learned.learn(&[fix("Kubernetes", "cooper netties")], &[]);
         assert_eq!(change.unlearned, 1);
         assert!(learned.rules.is_empty());
+        learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         assert!(
             learned.rules.is_empty(),
@@ -829,6 +855,7 @@ mod tests {
     #[test]
     fn a_wording_change_to_a_learned_word_keeps_the_rule() {
         let mut learned = Learned::default();
+        learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         let change = learned.learn(&[fix("Kubernetes", "Kafka")], &[]);
         assert_eq!(change, Change::default());
@@ -856,8 +883,10 @@ mod tests {
     fn removing_a_learned_rule_refuses_it() {
         let mut learned = Learned::default();
         learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
+        learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         assert!(learned.forget(&rule("Cooper  Netties", "Kubernetes")));
         assert!(learned.rules.is_empty());
+        learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         assert!(learned.rules.is_empty());
         assert!(!learned.forget(&rule("cooper netties", "Kubernetes")));
@@ -869,6 +898,7 @@ mod tests {
             rules: (0..MAX_RULES).map(|n| rule(&made_up(n), "x")).collect(),
             ..Learned::default()
         };
+        learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         learned.learn(&[fix("cooper netties", "Kubernetes")], &[]);
         assert_eq!(learned.rules.len(), MAX_RULES);
     }
@@ -906,8 +936,8 @@ mod tests {
     fn a_saved_file_round_trips_and_a_damaged_one_starts_fresh() {
         let learned = Learned {
             seen: vec![Seen {
-                heard: "rupees".into(),
-                fixed: "Rupesh".into(),
+                heard: "pria".into(),
+                fixed: "Priya".into(),
                 count: 1,
             }],
             rules: vec![rule("cooper netties", "Kubernetes")],

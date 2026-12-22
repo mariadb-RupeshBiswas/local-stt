@@ -15,6 +15,12 @@ pub fn app_name() -> Option<String> {
     return None;
 }
 
+/// The frontmost app's bundle id on macOS, which no translation changes.
+#[cfg(target_os = "macos")]
+pub fn bundle_id() -> Option<String> {
+    macos::bundle_id()
+}
+
 /// Centre of the focused window in desktop units (points on macOS, pixels on Windows), if known.
 pub fn window_centre() -> Option<(f64, f64)> {
     #[cfg(target_os = "macos")]

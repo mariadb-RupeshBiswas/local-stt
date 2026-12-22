@@ -148,7 +148,7 @@ fn diff(a: &[&str], b: &[&str]) -> Option<Vec<Hunk>> {
     Some(hunks)
 }
 
-// Drops edge words that differ only in case: "the rupees" to "The Rupesh" is the fix "rupees" to "Rupesh".
+// Drops edge words that differ only in case: "the pria" to "The Priya" is the fix "pria" to "Priya".
 fn trim_case_edges(hunk: &Hunk, a: &[&str], b: &[&str]) -> Hunk {
     let same = |x: &str, y: &str| x.to_lowercase() == y.to_lowercase();
     let mut old = hunk.old.clone();
@@ -410,10 +410,10 @@ mod tests {
 
     #[test]
     fn smart_quotes_and_line_breaks_in_the_text_box_still_match() {
-        let pasted = "don't move the rupees file";
-        let before = "Note:\ndon\u{2019}t move the rupees file";
-        let after = "Note:\ndon\u{2019}t move the Rupesh file";
-        assert_eq!(fixes(before, after, pasted), vec![fix("rupees", "Rupesh")]);
+        let pasted = "don't move the pria file";
+        let before = "Note:\ndon\u{2019}t move the pria file";
+        let after = "Note:\ndon\u{2019}t move the Priya file";
+        assert_eq!(fixes(before, after, pasted), vec![fix("pria", "Priya")]);
     }
 
     #[test]
@@ -445,31 +445,31 @@ mod tests {
 
     #[test]
     fn two_separate_fixes_are_both_found() {
-        let pasted = "ask rupees about the cooper netties plan";
-        let after = "ask Rupesh about the Kubernetes plan";
+        let pasted = "ask pria about the cooper netties plan";
+        let after = "ask Priya about the Kubernetes plan";
         assert_eq!(
             fixes(pasted, after, pasted),
-            vec![fix("rupees", "Rupesh"), fix("cooper netties", "Kubernetes")]
+            vec![fix("pria", "Priya"), fix("cooper netties", "Kubernetes")]
         );
     }
 
     #[test]
     fn more_than_three_fixes_after_one_paste_is_an_edit_pass() {
         let lead = "the plan is fine ".repeat(9);
-        let pasted = format!("{lead}rupees and kat and jon and mery");
-        let three = format!("{lead}Rupesh and Kate and John and mery");
-        let four = format!("{lead}Rupesh and Kate and John and Mary");
+        let pasted = format!("{lead}pria and kat and jon and mery");
+        let three = format!("{lead}Priya and Kate and John and mery");
+        let four = format!("{lead}Priya and Kate and John and Mary");
         assert_eq!(fixes(&pasted, &three, &pasted).len(), 3);
         assert!(fixes(&pasted, &four, &pasted).is_empty());
     }
 
     #[test]
     fn the_pasted_words_stay_intact_through_fixes_but_not_a_send_or_a_new_message() {
-        let pasted = "ask rupees about the plan";
-        assert!(intact(pasted, "ask Rupesh about the plan", pasted));
+        let pasted = "ask pria about the plan";
+        assert!(intact(pasted, "ask Priya about the plan", pasted));
         assert!(intact(
             pasted,
-            "ask Rupesh about the plan today, thanks",
+            "ask Priya about the plan today, thanks",
             pasted
         ));
         assert!(!intact(pasted, "", pasted));
@@ -479,8 +479,8 @@ mod tests {
             "totally different words typed in here now",
             pasted
         ));
-        assert!(intact("ask rupees", "ask Rupesh", "ask rupees"));
-        assert!(!intact("ask rupees", "", "ask rupees"));
+        assert!(intact("ask pria", "ask Priya", "ask pria"));
+        assert!(!intact("ask pria", "", "ask pria"));
     }
 
     #[test]
@@ -492,10 +492,10 @@ mod tests {
 
     #[test]
     fn a_sentence_capital_beside_the_fix_is_left_out() {
-        let pasted = "the rupees file is ready";
+        let pasted = "the pria file is ready";
         assert_eq!(
-            fixes(pasted, "The Rupesh file is ready", pasted),
-            vec![fix("rupees", "Rupesh")]
+            fixes(pasted, "The Priya file is ready", pasted),
+            vec![fix("pria", "Priya")]
         );
     }
 
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn sound_alike_spellings_match_and_wording_changes_do_not() {
         assert!(sounds_alike("cooper netties", "Kubernetes"));
-        assert!(sounds_alike("rupees", "Rupesh"));
+        assert!(sounds_alike("pria", "Priya"));
         assert!(sounds_alike("open ai", "OpenAI"));
         assert!(sounds_alike("get hub", "GitHub"));
         assert!(sounds_alike("sequel", "SQL"));

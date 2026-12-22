@@ -1714,8 +1714,9 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
             return fail(app, copy_failed_label(saved), cfg.sounds);
         }
     };
-    // A message sent with "press enter" leaves nothing in the box to fix.
-    if cfg.learn_from_fixes && cfg.paste && done.pasted && !press_enter {
+    // A sent message leaves nothing to fix; the sound-alike and everyday-word checks are English.
+    let watch = cfg.learn_from_fixes && english_output(&cfg) && cfg.paste;
+    if watch && done.pasted && !press_enter {
         learn_after_paste(app, &text);
     }
     record(&cfg, &model, &text, duration_ms, true);

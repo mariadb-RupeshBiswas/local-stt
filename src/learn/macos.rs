@@ -18,6 +18,8 @@ const MAX_CHARS: i64 = 20_000;
 const TIMEOUT_SECONDS: f32 = 0.4;
 // Only boxes people type into; a password field is AXSecureTextField and never matches.
 const TEXT_ROLES: [&str; 3] = ["AXTextArea", "AXTextField", "AXComboBox"];
+// Terminal.app's name is translated in some languages, so it is also known by its bundle id.
+const TERMINAL_APP: &str = "com.apple.Terminal";
 // A terminal's box is its whole scrollback, which may hold anything the shell printed.
 const TERMINALS: [&str; 9] = [
     "Terminal",
@@ -161,7 +163,8 @@ pub fn focused() -> Option<Focused> {
     }
     // The app's name comes from the system, not the app, so a busy terminal cannot slip past; no name, no watch.
     let name = crate::focus::app_name()?;
-    if TERMINALS.contains(&name.as_str()) {
+    let terminal_app = crate::focus::bundle_id().as_deref() == Some(TERMINAL_APP);
+    if terminal_app || TERMINALS.contains(&name.as_str()) {
         return None;
     }
     let focused = element(&app, "AXFocusedUIElement")?;
@@ -224,5 +227,50 @@ impl TextBox for Focused {
             Some(text) if text.chars().count() as i64 <= MAX_CHARS => Look::Text(text),
             _ => Look::Gone,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // How the focused box answers, never its text: cargo test --lib learn::macos -- --ignored --nocapture
+    #[test]
+    #[ignore = "reads the focused app's Accessibility tree; run by hand"]
+    fn probe_the_focused_box() {
+        let wait = std::env::var("LOCAL_STT_PROBE_WAIT_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        // SAFETY: a plain call; the system-wide element is owned and released by Owned.
+        let system = unsafe { Owned(AXUIElementCreateSystemWide()) };
+        let app = element(&system, "AXFocusedApplication");
+        let target = app.as_ref().and_then(|a| element(a, "AXFocusedUIElement"));
+        let role = target
+            .as_ref()
+            .and_then(|f| attribute(f, "AXRole"))
+            .and_then(|r| string(&r));
+        let subrole_rc = target.as_ref().map(|f| {
+            let key = cfstr("AXSubrole");
+            let mut out: CFTypeRef = std::ptr::null();
+            // SAFETY: f is a live AXUIElement; a value that comes back is released by Owned.
+            let rc = unsafe { AXUIElementCopyAttributeValue(f.0, key.0, &mut out) };
+            drop(Owned(out));
+            rc
+        });
+        let chars = target
+            .as_ref()
+            .and_then(|f| attribute(f, "AXNumberOfCharacters"))
+            .and_then(|n| number(&n));
+        // SAFETY: a plain call with no arguments.
+        let trusted = unsafe { AXIsProcessTrusted() };
+        println!(
+            "trusted={trusted} app={:?} bundle={:?} role={role:?} subrole_rc={subrole_rc:?} password={:?} chars={chars:?} watched={}",
+            crate::focus::app_name(),
+            crate::focus::bundle_id(),
+            target.as_ref().map(maybe_password),
+            focused().is_some(),
+        );
     }
 }

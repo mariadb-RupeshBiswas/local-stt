@@ -127,96 +127,96 @@ mod tests {
     fn a_fix_then_a_send_keeps_the_box_as_it_was_before_sending() {
         let mut slow_app = Scripted::new(&[
             text("Hi"),
-            text("Hi ask rupees"),
-            text("Hi ask Rupesh"),
-            text("Hi ask Rupesh"),
+            text("Hi ask pria"),
+            text("Hi ask Priya"),
+            text("Hi ask Priya"),
             text(""),
         ]);
-        let seen = watch(&mut slow_app, "ask rupees", &FAST, &mut always);
+        let seen = watch(&mut slow_app, "ask pria", &FAST, &mut always);
         assert_eq!(
             seen,
-            Some(("Hi ask rupees".to_string(), "Hi ask Rupesh".to_string()))
+            Some(("Hi ask pria".to_string(), "Hi ask Priya".to_string()))
         );
     }
 
     #[test]
     fn a_paste_that_never_shows_is_not_watched() {
         let mut other = Scripted::new(&[text("something else")]);
-        assert_eq!(watch(&mut other, "ask rupees", &FAST, &mut always), None);
+        assert_eq!(watch(&mut other, "ask pria", &FAST, &mut always), None);
         assert_eq!(other.count, FAST.landing_looks as usize);
     }
 
     #[test]
     fn an_unreadable_box_stops_at_once() {
-        let mut secure = Scripted::new(&[Look::Gone, text("ask rupees")]);
-        assert_eq!(watch(&mut secure, "ask rupees", &FAST, &mut always), None);
+        let mut secure = Scripted::new(&[Look::Gone, text("ask pria")]);
+        assert_eq!(watch(&mut secure, "ask pria", &FAST, &mut always), None);
         assert_eq!(secure.count, 1);
     }
 
     #[test]
     fn a_word_still_being_typed_is_not_kept() {
         let mut typing = Scripted::new(&[
-            text("ask rupees"),
-            text("ask Rup"),
-            text("ask Rupe"),
-            text("ask Rupesh"),
+            text("ask pria"),
+            text("ask Pr"),
+            text("ask Pri"),
+            text("ask Priya"),
             Look::Gone,
         ]);
-        assert_eq!(watch(&mut typing, "ask rupees", &FAST, &mut always), None);
+        assert_eq!(watch(&mut typing, "ask pria", &FAST, &mut always), None);
     }
 
     #[test]
     fn a_placeholder_or_the_next_message_ends_the_watch() {
         let mut chat = Scripted::new(&[
-            text("ask rupees about the plan"),
-            text("ask Rupesh about the plan"),
-            text("ask Rupesh about the plan"),
+            text("ask pria about the plan"),
+            text("ask Priya about the plan"),
+            text("ask Priya about the plan"),
             text("Message the team"),
             text("Message the team"),
         ]);
-        let seen = watch(&mut chat, "ask rupees about the plan", &FAST, &mut always);
+        let seen = watch(&mut chat, "ask pria about the plan", &FAST, &mut always);
         assert_eq!(
             seen.map(|(_, after)| after),
-            Some("ask Rupesh about the plan".to_string())
+            Some("ask Priya about the plan".to_string())
         );
     }
 
     #[test]
     fn moving_focus_keeps_what_was_seen_before() {
         let mut moved = Scripted::new(&[
-            text("ask rupees"),
-            text("ask Rupesh"),
-            text("ask Rupesh"),
+            text("ask pria"),
+            text("ask Priya"),
+            text("ask Priya"),
             Look::Gone,
         ]);
-        let seen = watch(&mut moved, "ask rupees", &FAST, &mut always);
-        assert_eq!(seen.map(|(_, after)| after), Some("ask Rupesh".to_string()));
+        let seen = watch(&mut moved, "ask pria", &FAST, &mut always);
+        assert_eq!(seen.map(|(_, after)| after), Some("ask Priya".to_string()));
     }
 
     #[test]
     fn nothing_changed_means_nothing_to_learn() {
-        let mut still = Scripted::new(&[text("ask rupees")]);
-        assert_eq!(watch(&mut still, "ask rupees", &FAST, &mut always), None);
+        let mut still = Scripted::new(&[text("ask pria")]);
+        assert_eq!(watch(&mut still, "ask pria", &FAST, &mut always), None);
         assert_eq!(still.count, 1 + FAST.looks as usize);
     }
 
     #[test]
     fn a_new_dictation_stops_the_watch_and_keeps_the_fixes_so_far() {
-        let mut box_ = Scripted::new(&[text("ask rupees"), text("ask Rupesh"), text("ask Rupesh")]);
+        let mut box_ = Scripted::new(&[text("ask pria"), text("ask Priya"), text("ask Priya")]);
         let mut waits = 0;
         let mut until_next_dictation = |_: Duration| {
             waits += 1;
             waits <= 3
         };
-        let seen = watch(&mut box_, "ask rupees", &FAST, &mut until_next_dictation);
-        assert_eq!(seen.map(|(_, after)| after), Some("ask Rupesh".to_string()));
+        let seen = watch(&mut box_, "ask pria", &FAST, &mut until_next_dictation);
+        assert_eq!(seen.map(|(_, after)| after), Some("ask Priya".to_string()));
         assert_eq!(box_.count, 3);
     }
 
     #[test]
     fn stopping_before_the_paste_shows_watches_nothing() {
-        let mut box_ = Scripted::new(&[text("ask rupees")]);
-        assert_eq!(watch(&mut box_, "ask rupees", &FAST, &mut |_| false), None);
+        let mut box_ = Scripted::new(&[text("ask pria")]);
+        assert_eq!(watch(&mut box_, "ask pria", &FAST, &mut |_| false), None);
         assert_eq!(box_.count, 0);
     }
 }

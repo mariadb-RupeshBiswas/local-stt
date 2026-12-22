@@ -569,11 +569,11 @@ for (const dark of [false, true]) {
 
 // ---------- main: Notes, the name from setup ----------
 {
-  const { page, ctx } = await open("?view=main&tab=notes&scheme=light&name=Rupesh");
+  const { page, ctx } = await open("?view=main&tab=notes&scheme=light&name=Priya");
   const panel = page.locator("#panel-notes");
   await panel.locator(".nrow-open").first().click();
   await page.waitForTimeout(300);
-  check("your lines carry the name you gave in setup", (await panel.locator(".turn-name").allTextContents()).join(",") === "Others,Rupesh,Others" && (await panel.locator(".speaker-key").first().textContent()) === "Rupesh");
+  check("your lines carry the name you gave in setup", (await panel.locator(".turn-name").allTextContents()).join(",") === "Others,Priya,Others" && (await panel.locator(".speaker-key").first().textContent()) === "Priya");
   await ctx.close();
 }
 
@@ -2975,12 +2975,12 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   check("Learn from my fixes and its list sit right after Vocabulary", titles.indexOf("Learn from my fixes") === titles.indexOf("Vocabulary") + 1 && titles.indexOf("Learned from your fixes") === titles.indexOf("Vocabulary") + 2, titles);
   check("Learn from my fixes starts on", (await learnSw.getAttribute("aria-checked")) === "true" && (await learnSw.isEnabled()));
   await page.waitForTimeout(150);
-  check("learned fixes show as text, never as markup", JSON.stringify(await rows()) === JSON.stringify(["cooper netties", "Kubernetes", "<b>rupees</b>", "Rupesh"]) && (await panel.locator(".learned-row b").count()) === 0, await rows());
+  check("learned fixes show as text, never as markup", JSON.stringify(await rows()) === JSON.stringify(["cooper netties", "Kubernetes", "<b>pria</b>", "Priya"]) && (await panel.locator(".learned-row b").count()) === 0, await rows());
   check("learned rows are not editable replacements", (await panel.locator(".learned-row input").count()) === 0 && (await panel.locator(".pair").count()) === 0);
   await panel.getByRole("button", { name: "Forget cooper netties written as Kubernetes" }).click();
   await page.waitForTimeout(250);
   const calls = await page.evaluate(() => window.__calls.filter((c) => c.startsWith("forget_learned_word")));
-  check("Forget removes the fix through forget_learned_word and keeps focus in the list", JSON.stringify(calls) === JSON.stringify(['forget_learned_word:{"from":"cooper netties","to":"Kubernetes"}']) && JSON.stringify(await rows()) === JSON.stringify(["<b>rupees</b>", "Rupesh"]) && (await focusKey(page)) === "forget-0", calls);
+  check("Forget removes the fix through forget_learned_word and keeps focus in the list", JSON.stringify(calls) === JSON.stringify(['forget_learned_word:{"from":"cooper netties","to":"Kubernetes"}']) && JSON.stringify(await rows()) === JSON.stringify(["<b>pria</b>", "Priya"]) && (await focusKey(page)) === "forget-0", calls);
   await learnSw.click();
   await page.waitForTimeout(300);
   check("turning it off saves through set_config and empties the list", (await page.evaluate(() => window.__cfg.includes('set_config:{"learn_from_fixes":false}'))) && (await rows()).length === 0 && (await panel.locator(".learned-empty").isVisible()) && (await panel.locator(".learned-empty").textContent()) === "Nothing learned yet.");
@@ -3003,7 +3003,7 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   await page.waitForTimeout(150);
   await panel.getByRole("button", { name: "Forget cooper netties written as Kubernetes" }).click();
   await page.waitForTimeout(200);
-  await panel.getByRole("button", { name: "Forget <b>rupees</b> written as Rupesh" }).click();
+  await panel.getByRole("button", { name: "Forget <b>pria</b> written as Priya" }).click();
   await page.waitForTimeout(250);
   check("forgetting the last fix leaves focus on the empty message, not the page", (await focusKey(page)) === "learned-empty" && (await panel.locator(".learned-empty").textContent()) === "Nothing learned yet.", await focusKey(page));
   await ctx.close();

@@ -659,7 +659,7 @@
       learned_words: function () {
         if (params.get("learned") === "fail") throw "the learned words file could not be read";
         if (data.learned === undefined) {
-          data.learned = params.get("learned") === "1" ? [{ from: "cooper netties", to: "Kubernetes" }, { from: "<b>rupees</b>", to: "Rupesh" }] : [];
+          data.learned = params.get("learned") === "1" ? [{ from: "cooper netties", to: "Kubernetes" }, { from: "<b>pria</b>", to: "Priya" }] : [];
         }
         if (data.config.learn_from_fixes === false) data.learned = [];
         return data.learned.slice();

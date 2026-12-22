@@ -10,9 +10,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Learn from my fixes (Settings > Words, on by default): after a dictation is pasted, local-stt
   watches that text box for up to 90 seconds. When you fix a word it misheard, such as "cooper
-  netties" to "Kubernetes", it learns the fix and writes it right next time. A garbled phrase is
-  learned at once, a single word after the same fix twice; sound-alike everyday words ("their" and
-  "there"), wording changes and endings are never learned. Learned fixes are listed under the
+  netties" to "Kubernetes", twice, it learns the fix and writes it right from then on. Sound-alike
+  everyday words ("their" and "there"), wording changes and endings are never learned. English
+  output only. Learned fixes are listed under the
   Words settings with Forget, and fixing what a learned rule wrote takes it back; neither is
   learned again. Your own replacements always win, and one everyday word ("right") is never
   rewritten everywhere. Read only: nothing is typed, password fields and terminals are never read,

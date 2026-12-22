@@ -166,6 +166,7 @@ mod tests {
         let mut learned = Learned::default();
         assert_eq!(learn_if_current(&mut learned, 2, 1, &found, &[]), None);
         assert_eq!(learned, Learned::default());
+        learn_if_current(&mut learned, 2, 2, &found, &[]);
         let change = learn_if_current(&mut learned, 2, 2, &found, &[]);
         assert_eq!(change.map(|c| c.learned), Some(1));
     }

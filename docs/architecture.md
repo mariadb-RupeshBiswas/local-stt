@@ -48,12 +48,14 @@ becomes a paste.**
    Whisper translates into English at the same time.
 6. **Smart formatting** (plain rules, no AI) removes "uh" and "um", fixes spacing and turns spoken
    lists ("point one ... point two") into a numbered list. Then your **Words list** (Settings) applies:
-   "heard -> write" replacements, case-insensitive and whole-word (`format::apply_replacements`).
-   Its vocabulary was already given to Whisper as spelling hints (`transcribe_with_words` in
+   "heard -> write" replacements, case-insensitive and whole-word (`format::apply_replacements`),
+   then the fixes learned from you (`src/learn/`). Its vocabulary was already given to Whisper as spelling hints (`transcribe_with_words` in
    `src/app.rs`); a transcript that only repeats the vocabulary is transcribed again without it.
 7. The text goes on the **clipboard** (marked private, so clipboard managers skip it), and the app
    sends **Cmd + V** or **Ctrl + V** to paste it.
 8. The text is saved to **history** (if history is on) and the pill shows "Pasted", then hides.
+   With **Learn from my fixes** on (English output), a watch thread reads that text box for up to
+   90 seconds (`src/learn/`); a misheard word you fix twice becomes a learned rule.
 9. The audio is dropped. It is never written to disk.
 
 ## The parts
@@ -78,6 +80,7 @@ becomes a paste.**
 | Meeting notes | `src/notes/`, `src/summary/` | Note recording, voices, call names, echo cancellation, tidy and summaries |
 | Call detection | `src/meeting/` | Who holds the microphone, which apps count as calls, the toast |
 | Insights | `src/insights/`, `src/localtime/` | Daily totals, the workday streak, word counts; local date and hour |
+| Learn from my fixes | `src/learn/` | Watches the box a dictation was pasted into and learns misheard words you fix (word diff, rules, the readers) |
 | Power | `src/power/` | Opts out of Windows power throttling; reports what slows transcription |
 | Data move | `src/datamove.rs` | Moves the Windows data folder from Roaming to Local once |
 | Child processes and demo | `src/proc.rs`, `src/demo.rs` | Helper programs without a console on Windows; the scripted demo |
@@ -172,6 +175,7 @@ so no slow job can freeze the screen or miss a key press:
 | Call names | Reads who the call app shows talking (only while a note runs) | Reading another app's window can be slow |
 | Call watch | Every 3 s, checks which apps hold the microphone (acts only with Detect calls on) | Polls on its own clock |
 | Summary | Downloads a summary model and writes the summary | Takes minutes and can be stopped |
+| Fix watch | Reads the box a dictation was pasted into, twice a second for up to 90 s (with Learn from my fixes on) | Reading another app's text box can be slow |
 
 They talk by **sending messages** (Rust channels), never by sharing changing data: the hotkey sends
 "pressed", the controller sends "transcribe this", the worker sends back "here is the text".
@@ -201,6 +205,7 @@ on a Mac, `%LOCALAPPDATA%\local-stt` on Windows (older versions used `%APPDATA%`
 | `diagnostics/` | Reports you export |
 | `notes/` | One file per meeting note |
 | `insights.json` | Daily totals, the streak, your most used words and words per app name, never sentences |
+| `learned.json` | Misheard words you fixed and what to write instead, fixes waiting for a second sighting and ones you took back; never the text around them |
 
 ## What uses the internet
 

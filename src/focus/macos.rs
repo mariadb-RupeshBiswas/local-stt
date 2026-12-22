@@ -86,6 +86,20 @@ pub fn app_name() -> Option<String> {
     }
 }
 
+/// The frontmost app's bundle id from NSWorkspace ("com.apple.Terminal"), the same in every language.
+pub fn bundle_id() -> Option<String> {
+    // SAFETY: each getter returns an autoreleased object or null, read inside our own pool before it drains.
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let workspace = send(objc_getClass(c"NSWorkspace".as_ptr()), c"sharedWorkspace");
+        let app = send(workspace, c"frontmostApplication");
+        let text = send(send(app, c"bundleIdentifier"), c"UTF8String") as *const c_char;
+        let id = (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned());
+        objc_autoreleasePoolPop(pool);
+        id
+    }
+}
+
 /// The list runs front to back, so the first normal-layer window is the focused one.
 pub fn window_centre() -> Option<(f64, f64)> {
     // SAFETY: the copied array is released below and only read while alive.
