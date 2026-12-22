@@ -19,7 +19,8 @@
   // config field and spoken name per shortcut slot
   var SLOTS = {
     hold: { field: "hotkey", name: "Push to talk" },
-    toggle: { field: "toggle_hotkey", name: "Hands-free" }
+    toggle: { field: "toggle_hotkey", name: "Hands-free" },
+    edit: { field: "edit_hotkey", name: "Edit selection" }
   };
   var HISTORY_SHOWN = 500; // how many dictations the newest list holds; Search reaches the rest
   var WORDS_MAX = 200; // entries in each Words list, as the app keeps them
@@ -180,6 +181,11 @@
     });
   }
 
+  // one empty error per shortcut slot
+  function noHotkeyErrors() {
+    return { hold: "", toggle: "", edit: "" };
+  }
+
   function sameCombo(a, b) {
     return JSON.stringify(comboParts(a, "macos")) === JSON.stringify(comboParts(b, "macos"));
   }
@@ -322,8 +328,8 @@
       inputs: [],
       version: "",
       platform: "macos",
-      display: { hold: "", toggle: "" }, // the app's text for each shortcut
-      displayFor: { hold: "", toggle: "" }, // JSON of the combo each display describes
+      display: { hold: "", toggle: "", edit: "" }, // the app's text for each shortcut
+      displayFor: { hold: "", toggle: "", edit: "" }, // JSON of the combo each display describes
       installed: false,
       tab: "history",
       history: [],
@@ -366,8 +372,8 @@
       shortcutClashes: [], // [{ slot, with, fix }]: shortcuts the system also uses
       clashHidden: false, // the clash banner was put off with Later, for this session
       moving: false,
-      capturingSlot: null, // "hold", "toggle" or null: one capture at a time
-      hotkeyErrors: { hold: "", toggle: "" },
+      capturingSlot: null, // "hold", "toggle", "edit" or null: one capture at a time
+      hotkeyErrors: noHotkeyErrors(),
       installing: false,
       update: null, // { current, latest, available, notesUrl } from the app, or null
       hiddenUpdate: "", // the version whose banner was dismissed (Later) or just skipped
@@ -513,6 +519,8 @@
       S.display.toggle = state.toggleDisplay || "";
       S.displayFor.hold = JSON.stringify(slotCombo("hold"));
       S.displayFor.toggle = JSON.stringify(slotCombo("toggle"));
+      S.display.edit = state.editDisplay || "";
+      S.displayFor.edit = JSON.stringify(slotCombo("edit"));
       S.installed = state.installed === true;
       S.activeModel = typeof state.activeModel === "string" ? state.activeModel : null;
       S.downloading = typeof state.downloading === "string" ? state.downloading : null;
@@ -2524,7 +2532,7 @@
 
     function startCapture(slot) {
       S.capturingSlot = slot;
-      S.hotkeyErrors = { hold: "", toggle: "" };
+      S.hotkeyErrors = noHotkeyErrors();
       syncSettings();
       announce("Press your shortcut now. Escape cancels.");
       Promise.resolve(invoke("start_hotkey_capture", { slot: slot })).catch(function (err) {
@@ -2541,18 +2549,20 @@
       Promise.resolve(invoke("cancel_hotkey_capture")).catch(function () {});
     }
 
-    // one shortcut field with its own Reset; hands-free also gets Turn off
+    // one shortcut field with its own Reset; hands-free and edit also get Turn off, and edit has no default
     function hotkeyControl(slot) {
       var info = SLOTS[slot];
-      var defaults = slot === "hold" ? DEFAULT_COMBO : DEFAULT_TOGGLE;
+      var defaults = { hold: DEFAULT_COMBO, toggle: DEFAULT_TOGGLE }[slot] || null;
       var field = h("button", { class: "hk", type: "button", "data-slot": slot });
       var reset = h("button", { class: "btn btn-quiet", type: "button", text: "Reset", "aria-label": "Reset " + info.name + " shortcut", onclick: function () {
         var change = {};
         change[info.field] = defaults[S.platform];
         patchConfig(change);
       } });
-      var turnOff = slot === "toggle" ? h("button", { class: "btn btn-quiet", type: "button", text: "Turn Off", "aria-label": "Turn off hands-free", onclick: function () {
-        patchConfig({ toggle_hotkey: null });
+      var turnOff = slot !== "hold" ? h("button", { class: "btn btn-quiet", type: "button", text: "Turn Off", "aria-label": "Turn off " + info.name.toLowerCase(), onclick: function () {
+        var change = {};
+        change[info.field] = null;
+        patchConfig(change);
       } }) : null;
       var error = h("div", { class: "field-error", role: "alert", hidden: true });
       var warn = h("div", { class: "field-warn", hidden: true });
@@ -2589,18 +2599,35 @@
           clear(field);
           if (capturing) field.appendChild(h("span", { class: "hk-prompt" }, h("i", { class: "hk-pulse" }), "Press your shortcut..."));
           else if (parts.length) field.appendChild(keycaps(parts));
-          else field.appendChild(h("span", { class: "hk-prompt", text: slot === "toggle" ? "Off" : "-" }));
+          else field.appendChild(h("span", { class: "hk-prompt", text: slot === "hold" ? "-" : "Off" }));
         }
         error.hidden = S.hotkeyErrors[slot] === "";
         error.textContent = S.hotkeyErrors[slot];
         var clash = capturing ? null : clashFor(slot);
         warn.hidden = !clash;
         warn.textContent = clash ? osName() + " also uses this for " + clash.with + ", so it may not reach local-stt. " + clash.fix : "";
-        reset.hidden = capturing || !S.config || sameCombo(slotCombo(slot), defaults[S.platform]);
+        reset.hidden = capturing || !S.config || !defaults || sameCombo(slotCombo(slot), defaults[S.platform]);
         if (turnOff) turnOff.hidden = capturing || off;
       }
       sync();
       return { el: h("div", { class: "hk-wrap" }, h("div", { class: "hk-line" }, field, reset, turnOff), error, warn), sync: sync };
+    }
+
+    // edit runs the summary model, so without one the row says so and offers the Model tab
+    function editRow() {
+      var key = hotkeyControl("edit");
+      sink.push(key.sync);
+      var needs = h("div", { class: "field-warn edit-needs-model", hidden: true },
+        "Needs a summary model. ",
+        h("button", { class: "linklike", type: "button", text: "Open the Model tab", onclick: function () { showTab("model"); } }));
+      sink.push(function () { needs.hidden = editModelReady(); });
+      needs.hidden = editModelReady();
+      key.el.appendChild(needs);
+      return settingRow("Edit selection", "Select text in any app, hold this and say how to change it, like \"make it friendlier\" or \"turn this into bullets\". The summary model rewrites it on this computer; Undo brings the original back.", key.el);
+    }
+
+    function editModelReady() {
+      return (S.summaryModels || []).some(function (f) { return f.downloaded === true; });
     }
 
     // the right macOS needs for the shortcut and paste, with a way straight to the setting
@@ -3098,6 +3125,7 @@
       var dictation = card([
         pushRow(),
         settingRow("Hands-free", "Press once to start listening, again to stop. Adding the extra key while holding push to talk switches to hands-free.", freeKey.el),
+        editRow(),
         settingRow("Double-tap to keep listening", "Tap push to talk twice quickly to keep listening without holding. Tap it once more to stop.", addSync(toggle({
           label: "Double-tap to keep listening",
           value: function () { return cfg().double_tap_hands_free === true; },
@@ -4540,8 +4568,8 @@
     // the app saves a captured shortcut itself, so this only repaints; "Cancelled" is Escape, not a failure
     subscribe("hotkey-captured", function (p) {
       S.capturingSlot = null;
-      var slot = p && p.slot === "toggle" ? "toggle" : "hold";
-      S.hotkeyErrors = { hold: "", toggle: "" };
+      var slot = p && (p.slot === "toggle" || p.slot === "edit") ? p.slot : "hold";
+      S.hotkeyErrors = noHotkeyErrors();
       if (p && p.error && p.error !== "Cancelled") S.hotkeyErrors[slot] = p.error;
       syncSettings();
       if (p && !p.error) reloadState();

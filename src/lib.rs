@@ -11,6 +11,7 @@ pub mod datamove;
 pub mod demo;
 pub mod diag;
 pub mod download;
+pub mod editvoice;
 pub mod engine;
 pub mod focus;
 pub mod format;

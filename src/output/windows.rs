@@ -1,4 +1,4 @@
-//! Windows Ctrl+V via SendInput, and console detach.
+//! Windows Ctrl+V and Ctrl+C via SendInput, and console detach.
 
 use super::{
     uipi_blocks, wait_until_released, Elevation, PasteError, INJECTED_EXTRA_INFO, MODIFIER_POLL_MS,
@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -112,6 +112,14 @@ fn modifiers_held() -> bool {
 }
 
 pub fn send_paste() -> Result<(), PasteError> {
+    send_ctrl(VK_V)
+}
+
+pub fn send_copy() -> Result<(), PasteError> {
+    send_ctrl(VK_C)
+}
+
+fn send_ctrl(letter: VIRTUAL_KEY) -> Result<(), PasteError> {
     // SAFETY: returns a pseudo-handle for this process that needs no closing.
     let ours = token_elevation(unsafe { GetCurrentProcess() });
     if uipi_blocks(ours, foreground_elevation()) {
@@ -130,8 +138,8 @@ pub fn send_paste() -> Result<(), PasteError> {
     }
     let inputs = [
         key(VK_CONTROL, false),
-        key(VK_V, false),
-        key(VK_V, true),
+        key(letter, false),
+        key(letter, true),
         key(VK_CONTROL, true),
     ];
     let sent = send(&inputs);

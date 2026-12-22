@@ -98,3 +98,35 @@ fn a_recorded_call_gets_a_checked_summary() {
     let starts: std::collections::HashSet<u64> = note.segments.iter().map(|x| x.start_ms).collect();
     assert!(s.action_items.iter().all(|a| starts.contains(&a.at_ms)));
 }
+
+#[test]
+fn edit_selection_rewrites_free_text_without_a_preamble() {
+    let Some((llm, id)) = model() else {
+        eprintln!("skipped: LOCAL_STT_TEST_SUMMARY_MODEL is not set");
+        return;
+    };
+    let format = summary::info(id).format;
+    let selection = "hey, send me the report asap, its late again.\n";
+    let started = std::time::Instant::now();
+    let out = local_stt::editvoice::rewrite_with(&llm, format, "make it friendlier", selection)
+        .expect("a reply")
+        .expect("some text");
+    eprintln!("{out:?} in {:?}", started.elapsed());
+    assert!(out.ends_with('\n'), "the selection's line break stays");
+    let lower = out.to_lowercase();
+    assert!(lower.contains("report"), "{out}");
+    assert!(
+        !lower.starts_with("here") && !lower.starts_with("sure"),
+        "{out}"
+    );
+    let bullets = local_stt::editvoice::rewrite_with(
+        &llm,
+        format,
+        "turn this into bullets",
+        "We need milk, eggs and bread.",
+    )
+    .expect("a reply")
+    .expect("some text");
+    eprintln!("{bullets:?}");
+    assert!(bullets.lines().count() >= 3, "{bullets}");
+}

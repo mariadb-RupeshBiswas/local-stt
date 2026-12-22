@@ -270,6 +270,20 @@
           if (mine === run) bus.emit("overlay-state", { state: "recording", label: "Hands-free", startedAtMs: started, model: MODEL });
         }, 1200);
       }],
+      // edit selection: Listening with its timer, Rewriting under the summary model, then Rewritten
+      ["Edit Selection", function () {
+        run += 1;
+        var mine = run;
+        glass.style.opacity = "1";
+        bus.emit("overlay-state", { state: "recording", label: "Listening", startedAtMs: Date.now(), model: null });
+        setTimeout(function () {
+          if (mine !== run) return;
+          bus.emit("overlay-state", { state: "transcribing", label: "Rewriting", model: "Granite 4.0 Micro" });
+          setTimeout(function () {
+            if (mine === run) bus.emit("overlay-state", { state: "done", label: "Rewritten" });
+          }, 1200);
+        }, 1200);
+      }],
       ["Move Pill", function () {
         run += 1;
         glass.style.opacity = "1";
@@ -423,10 +437,13 @@
     var bigGemma = ram >= 16;
     var hold = platform === "windows" ? { modifiers: ["Ctrl", "Alt"], key: null } : { modifiers: ["Fn", "Shift"], key: null };
     var toggle = params.get("toggle") === "off" ? null : params.get("toggle") === "custom" ? { modifiers: ["Ctrl", "Alt"], key: "H" } : { modifiers: hold.modifiers.slice(), key: "Space" };
+    // ?edit=on sets an Edit selection shortcut; it is off by default, like the app
+    var edit = params.get("edit") === "on" ? { modifiers: hold.modifiers.slice(), key: "E" } : null;
     return {
       config: {
         hotkey: hold,
         toggle_hotkey: toggle,
+        edit_hotkey: edit,
         double_tap_hands_free: params.get("dtap") === "on",
         smart_format: true, live_transcription: true, check_updates: true, skip_update: null, diagnostic_log: true, notes_consent_seen: params.get("consent") === "seen",
         translate: true, language: "auto", paste: true, restore_clipboard: false, spoken_commands: true, press_enter_to_send: false,
@@ -487,6 +504,7 @@
       platform: platform,
       hotkeyDisplay: comboText(hold),
       toggleDisplay: toggle ? comboText(toggle) : null,
+      editDisplay: edit ? comboText(edit) : null,
       installed: params.get("installed") === "1",
       accessibility: platform === "windows" ? null : params.get("access") !== "denied",
       // ?fn=conflict: the Globe key switches keyboard language while the shortcut holds Fn
@@ -607,6 +625,7 @@
         }
         var next = Object.assign({}, data.config, a.patch);
         if (next.toggle_hotkey && comboText(next.toggle_hotkey) === comboText(next.hotkey)) throw "Push to talk and hands-free need different shortcuts.";
+        if (next.edit_hotkey && [next.hotkey, next.toggle_hotkey].some(function (c) { return c && comboText(c) === comboText(next.edit_hotkey); })) throw "Edit selection needs its own shortcut.";
         data.config = next;
         if (a.patch.save_history === false) data.history = []; // the app deletes the file when history goes off
         // like the app: a keep-days change deletes what is older at once
@@ -625,6 +644,7 @@
         }
         if (a.patch.hotkey) data.hotkeyDisplay = comboText(a.patch.hotkey);
         if (a.patch.toggle_hotkey !== undefined) data.toggleDisplay = a.patch.toggle_hotkey ? comboText(a.patch.toggle_hotkey) : null;
+        if (a.patch.edit_hotkey !== undefined) data.editDisplay = a.patch.edit_hotkey ? comboText(a.patch.edit_hotkey) : null;
         return data.config;
       },
       request_screen_access: function () {
@@ -822,15 +842,16 @@
         var slot = (a && a.slot) || "hold";
         window.__cfg.push("start_hotkey_capture:" + slot);
         captureTimer = setTimeout(function () {
-          var field = slot === "toggle" ? "toggle_hotkey" : "hotkey";
+          var field = { toggle: "toggle_hotkey", edit: "edit_hotkey" }[slot] || "hotkey";
           if (window.__captureError) {
             var kept = data.config[field];
             bus.emit("hotkey-captured", { slot: slot, combo: kept, display: kept ? comboText(kept) : null, error: window.__captureError });
             return;
           }
-          var combo = slot === "toggle" ? { modifiers: ["Ctrl", "Alt"], key: "H" } : { modifiers: ["Ctrl", "Alt"], key: "Space" };
+          var combo = slot === "toggle" ? { modifiers: ["Ctrl", "Alt"], key: "H" } : slot === "edit" ? { modifiers: ["Ctrl", "Alt"], key: "E" } : { modifiers: ["Ctrl", "Alt"], key: "Space" };
           data.config[field] = combo;
           if (slot === "toggle") data.toggleDisplay = comboText(combo);
+          else if (slot === "edit") data.editDisplay = comboText(combo);
           else data.hotkeyDisplay = comboText(combo);
           bus.emit("hotkey-captured", { slot: slot, combo: combo, display: comboText(combo), error: null });
         }, 2200);

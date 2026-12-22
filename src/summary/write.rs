@@ -69,7 +69,7 @@ pub fn display_name(note: &Note, key: &str, user_name: Option<&str>) -> String {
 }
 
 // Transcript text is spoken words; marker-like text in it must not become a chat turn.
-fn defuse(text: &str) -> String {
+pub(crate) fn defuse(text: &str) -> String {
     text.replace("<|", "< |")
         .replace("|>", "| >")
         .replace("<turn", "< turn")

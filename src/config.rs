@@ -47,6 +47,8 @@ pub struct Config {
     pub hotkey: Combo,
     /// Hands-free shortcut: press to start listening, press again to stop. None turns it off.
     pub toggle_hotkey: Option<Combo>,
+    /// Hold to rewrite the selected text by a spoken instruction; None (the default) turns it off.
+    pub edit_hotkey: Option<Combo>,
     /// A quick tap then a press of push-to-talk keeps listening hands-free; off by default.
     pub double_tap_hands_free: bool,
     pub translate: bool,
@@ -123,6 +125,7 @@ impl Default for Config {
         Config {
             hotkey: crate::hotkey::default_combo(),
             toggle_hotkey: Some(crate::hotkey::default_toggle_combo()),
+            edit_hotkey: None,
             double_tap_hands_free: false,
             translate: true,
             language: "auto".into(),
@@ -290,6 +293,34 @@ pub fn clean_name(raw: &str) -> Result<Option<String>, String> {
     Ok(Some(name.to_string()))
 }
 
+/// The edit shortcut must be a valid combo that neither dictation shortcut already uses.
+pub fn edit_clash(cfg: &Config) -> Result<(), String> {
+    let Some(edit) = cfg.edit_hotkey.as_ref() else {
+        return Ok(());
+    };
+    crate::hotkey::validate(edit)?;
+    let taken = crate::hotkey::same(edit, &cfg.hotkey)
+        || cfg
+            .toggle_hotkey
+            .as_ref()
+            .is_some_and(|t| crate::hotkey::same(edit, t));
+    if taken {
+        return Err("Edit selection needs its own shortcut.".into());
+    }
+    // Edit fires on the way to a longer shortcut that starts with it; a hold that grows into edit is the supported way round.
+    let toggle = cfg.toggle_hotkey.as_ref();
+    let starts_other = crate::hotkey::leads_into(edit, &cfg.hotkey)
+        || toggle.is_some_and(|t| {
+            crate::hotkey::leads_into(edit, t) || crate::hotkey::leads_into(t, edit)
+        });
+    if starts_other {
+        return Err(
+            "Edit selection must not start with, or be the start of, another shortcut.".into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn load(path: &Path) -> Config {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -323,6 +354,9 @@ pub fn load(path: &Path) -> Config {
     if toggle_bad {
         let fallback = crate::hotkey::default_toggle_combo();
         cfg.toggle_hotkey = (!crate::hotkey::same(&fallback, &cfg.hotkey)).then_some(fallback);
+    }
+    if edit_clash(&cfg).is_err() {
+        cfg.edit_hotkey = None;
     }
     cfg
 }
@@ -771,6 +805,65 @@ mod tests {
         assert_ne!(c.toggle_hotkey.as_ref(), Some(&c.hotkey));
     }
     #[test]
+    fn edit_shortcut_is_off_by_default_and_a_clashing_one_is_dropped() {
+        assert_eq!(Config::default().edit_hotkey, None);
+        let p = tmp("edit-hk");
+        let hold = crate::hotkey::default_combo();
+        let json = serde_json::json!({ "edit_hotkey": hold, "paste": false });
+        std::fs::write(&p, json.to_string()).unwrap();
+        let c = load(&p);
+        assert_eq!(c.edit_hotkey, None, "same as push to talk");
+        assert!(!c.paste);
+        let mut own = hold.clone();
+        own.key = Some("E".into());
+        let json = serde_json::json!({ "edit_hotkey": own });
+        std::fs::write(&p, json.to_string()).unwrap();
+        assert_eq!(load(&p).edit_hotkey, Some(own));
+        let toggle = crate::hotkey::default_toggle_combo();
+        let json = serde_json::json!({ "edit_hotkey": toggle });
+        std::fs::write(&p, json.to_string()).unwrap();
+        assert_eq!(load(&p).edit_hotkey, None, "same as hands-free");
+    }
+    #[test]
+    fn an_edit_shortcut_that_starts_another_one_is_refused() {
+        use crate::hotkey::{Combo, Modifier::*};
+        let combo = |m: &[crate::hotkey::Modifier], k: Option<&str>| Combo {
+            modifiers: m.to_vec(),
+            key: k.map(String::from),
+        };
+        let mut cfg = Config {
+            hotkey: combo(&[Ctrl, Alt], None),
+            toggle_hotkey: Some(combo(&[Fn, Shift], Some("Space"))),
+            ..Config::default()
+        };
+        cfg.edit_hotkey = Some(combo(&[Fn, Shift], None));
+        assert!(edit_clash(&cfg).is_err(), "fires on the way to hands-free");
+        cfg.edit_hotkey = Some(combo(&[Ctrl], None));
+        assert!(
+            edit_clash(&cfg).is_err(),
+            "single modifier is invalid anyway"
+        );
+        cfg.edit_hotkey = Some(combo(&[Ctrl, Alt], Some("E")));
+        assert!(
+            edit_clash(&cfg).is_ok(),
+            "a hold that grows into edit is supported"
+        );
+        cfg.hotkey = combo(&[Ctrl, Alt, Shift], None);
+        cfg.toggle_hotkey = None;
+        cfg.edit_hotkey = Some(combo(&[Ctrl, Alt], None));
+        assert!(
+            edit_clash(&cfg).is_err(),
+            "fires on the way to a bigger hold"
+        );
+        cfg.hotkey = combo(&[Ctrl, Alt], None);
+        cfg.toggle_hotkey = Some(combo(&[Ctrl, Shift], None));
+        cfg.edit_hotkey = Some(combo(&[Ctrl, Shift, Alt], Some("E")));
+        assert!(
+            edit_clash(&cfg).is_err(),
+            "hands-free starts on the way to edit"
+        );
+    }
+    #[test]
     fn toggle_can_be_turned_off() {
         let p = tmp("toggle-off");
         std::fs::write(&p, r#"{"toggle_hotkey":null}"#).unwrap();
@@ -805,6 +898,22 @@ mod tests {
         assert_eq!(json["zeta"], "z");
         assert_eq!(json["paste"], false);
         assert_eq!(json["sounds"], false);
+    }
+
+    #[test]
+    fn the_edit_shortcut_survives_the_durable_save_with_unknown_keys() {
+        let p = tmp("edit-hk-save");
+        std::fs::write(&p, r#"{"future_flag":1}"#).unwrap();
+        let mut c = load(&p);
+        let mut own = crate::hotkey::default_combo();
+        own.key = Some("E".into());
+        c.edit_hotkey = Some(own.clone());
+        save(&p, &c).unwrap();
+        assert_eq!(read_json(&p)["future_flag"], 1);
+        assert_eq!(load(&p).edit_hotkey, Some(own));
+        c.edit_hotkey = None;
+        save(&p, &c).unwrap();
+        assert_eq!(load(&p).edit_hotkey, None);
     }
 
     #[test]
@@ -1054,8 +1163,9 @@ mod tests {
             "history_keep_days",
             "notes_keep_days",
             "double_tap_hands_free",
-            "press_enter_to_send",
+            "edit_hotkey",
             "spoken_commands",
+            "press_enter_to_send",
         ];
         let mut known: Vec<&String> = defaults
             .keys()
@@ -1083,6 +1193,10 @@ mod tests {
         assert_eq!(saved["builtin_microphone"], false);
         assert_eq!(saved["history_keep_days"], 0);
         assert_eq!(saved["notes_keep_days"], 0);
+        assert_eq!(saved["double_tap_hands_free"], false);
+        assert_eq!(saved["edit_hotkey"], Value::Null);
+        assert_eq!(saved["spoken_commands"], Config::default().spoken_commands);
+        assert_eq!(saved["press_enter_to_send"], false);
         let bak = with_suffix(&p, ".bak-0.16.0");
         assert_eq!(
             read_json(&bak),
