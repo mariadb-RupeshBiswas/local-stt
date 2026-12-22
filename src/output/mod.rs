@@ -70,6 +70,18 @@ pub fn detach_own_console() {
     windows::detach_own_console();
 }
 
+/// One Return keystroke, for "press enter" / "send it" after a paste.
+pub fn send_enter() -> Result<(), PasteError> {
+    #[cfg(target_os = "macos")]
+    return macos::send_enter().map_err(PasteError::Failed);
+    #[cfg(windows)]
+    return windows::send_enter();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Err(PasteError::Failed(
+        "keystrokes are only supported on macOS and Windows".to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

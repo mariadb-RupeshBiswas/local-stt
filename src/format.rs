@@ -789,6 +789,31 @@ fn scratch_once(text: &str) -> Option<String> {
     None
 }
 
+const SEND: [&[&str]; 2] = [&["press", "enter"], &["send", "it"]];
+
+/// The text before a closing standalone "press enter" or "send it"; None when the dictation does not end with one.
+pub fn strip_send_command(text: &str) -> Option<String> {
+    let ws = words(text);
+    for phrase in SEND {
+        let Some(at) = ws.len().checked_sub(phrase.len()) else {
+            continue;
+        };
+        let span = &ws[at..];
+        let same = span.iter().zip(phrase).all(|(w, p)| lower(text, *w) == *p);
+        if !same || !spaced(text, span) {
+            continue;
+        }
+        let Some(end) = standalone(text, span[0].start, span[span.len() - 1].end) else {
+            continue;
+        };
+        if text[end..].trim().is_empty() {
+            let kept = text[..span[0].start].trim_end().trim_end_matches(',');
+            return Some(kept.trim_end().to_string());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1486,5 +1511,38 @@ mod tests {
         assert_eq!(edited(""), "");
         let said = "Hello. New line. Scratch that. Bye.";
         assert_eq!(tidy_for(said, true), said);
+    }
+
+    #[test]
+    fn a_closing_press_enter_or_send_it_is_stripped() {
+        let strip = |t: &str| strip_send_command(t);
+        assert_eq!(
+            strip("See you at five. Press enter.").as_deref(),
+            Some("See you at five.")
+        );
+        assert_eq!(strip("Looks good, send it.").as_deref(), Some("Looks good"));
+        assert_eq!(strip("Looks good. SEND IT").as_deref(), Some("Looks good."));
+        assert_eq!(strip("Press enter.").as_deref(), Some(""));
+        assert_eq!(
+            strip(" Hi there! Send it!  ").as_deref(),
+            Some(" Hi there!")
+        );
+    }
+
+    #[test]
+    fn send_words_inside_a_sentence_are_text() {
+        for text in [
+            "Please send it.",
+            "I will send it tomorrow.",
+            "Er, send it today.",
+            "Send it to Bob.",
+            "Press enter to continue.",
+            "You press enter.",
+            "Send, it.",
+            "Hello",
+            "",
+        ] {
+            assert_eq!(strip_send_command(text), None, "{text}");
+        }
     }
 }

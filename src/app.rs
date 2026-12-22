@@ -1415,15 +1415,20 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
         .map(model_name)
         .unwrap_or("-")
         .to_string();
+    let spoken = Spoken {
+        edits: cfg.spoken_commands,
+        send: cfg.press_enter_to_send,
+    };
     let result = result.map(|t| {
         finish_transcript(
             &t,
             cfg.smart_format,
             english_output(&cfg),
             &cfg.word_replacements,
+            spoken,
         )
     });
-    let text = match result {
+    let (text, press_enter) = match result {
         Ok(Some(t)) => t,
         Ok(None) => {
             diag::log("transcript held only fillers or punctuation");
@@ -1469,6 +1474,14 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
             }
             (Err(e), _) => format!("copied; paste failed: {e}"),
         });
+        if press_enter && pasted {
+            // The target app reads the clipboard on Cmd+V/Ctrl+V; Return must land after that.
+            std::thread::sleep(Duration::from_millis(120));
+            diag::log(&match output::send_enter() {
+                Ok(()) => "pressed enter".to_string(),
+                Err(e) => format!("enter not pressed: {e}"),
+            });
+        }
     } else {
         diag::log("copied (paste is off)");
     }
@@ -1510,24 +1523,41 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
     }
 }
 
-/// Tidied, replaced text to paste; None when there was no speech or the rules left nothing.
+/// Spoken commands a dictation may carry; the words are English, so both need English output.
+#[derive(Clone, Copy, Default)]
+struct Spoken {
+    edits: bool,
+    send: bool,
+}
+
+/// Tidied, replaced text to paste and whether it ended with a send phrase; None when there was no speech or nothing is left.
 fn finish_transcript(
     raw: &str,
     smart_format: bool,
     english: bool,
     rules: &[crate::config::WordReplacement],
-) -> Option<String> {
+    spoken: Spoken,
+) -> Option<(String, bool)> {
     let tidied = if smart_format {
         crate::format::tidy_for(raw, english)
     } else {
         raw.to_string()
     };
+    // The send phrase is read from what was said, never from what a replacement wrote.
+    let sent = crate::format::strip_send_command(&tidied).filter(|_| spoken.send && english);
+    let press_enter = sent.is_some();
+    let kept = sent.unwrap_or(tidied);
+    let edited = if spoken.edits && english {
+        crate::format::spoken_edits(&kept)
+    } else {
+        kept
+    };
     // Gate on what was said; a replacement may turn a word into a symbol or emoji.
-    if !tidied.chars().any(char::is_alphanumeric) {
+    if !edited.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let replaced = crate::format::apply_replacements(&tidied, rules);
-    (!replaced.trim().is_empty()).then_some(replaced)
+    let replaced = crate::format::apply_replacements(&edited, rules);
+    (!replaced.trim().is_empty()).then_some((replaced, press_enter))
 }
 
 /// The text stays on the clipboard whenever no paste happened, or the user would lose it.
@@ -2072,26 +2102,86 @@ mod tests {
         }
     }
 
+    fn finished(
+        raw: &str,
+        smart: bool,
+        english: bool,
+        rules: &[crate::config::WordReplacement],
+    ) -> Option<String> {
+        finish_transcript(raw, smart, english, rules, Spoken::default()).map(|(t, _)| t)
+    }
+
     #[test]
     fn a_symbol_replacement_dictated_alone_is_delivered() {
         let smiley = [rule("smiley", ":)")];
         assert_eq!(
-            finish_transcript("Smiley.", true, true, &smiley).as_deref(),
+            finished("Smiley.", true, true, &smiley).as_deref(),
             Some(":).")
         );
         assert_eq!(
-            finish_transcript("smiley", false, true, &smiley).as_deref(),
+            finished("smiley", false, true, &smiley).as_deref(),
             Some(":)")
         );
     }
 
     #[test]
     fn no_speech_is_still_rejected_and_an_emptying_rule_too() {
-        assert_eq!(finish_transcript(" . ", true, true, &[]), None);
-        assert_eq!(finish_transcript("um", true, true, &[]), None);
+        assert_eq!(finished(" . ", true, true, &[]), None);
+        assert_eq!(finished("um", true, true, &[]), None);
         let blank = [rule("secret", "")];
-        assert_eq!(finish_transcript("secret", false, true, &blank), None);
-        assert!(finish_transcript("hello there", true, true, &[]).is_some());
+        assert_eq!(finished("secret", false, true, &blank), None);
+        assert!(finished("hello there", true, true, &[]).is_some());
+    }
+
+    const ALL: Spoken = Spoken {
+        edits: true,
+        send: true,
+    };
+
+    #[test]
+    fn spoken_commands_edit_and_a_send_phrase_asks_for_enter() {
+        let run = |raw: &str, spoken| finish_transcript(raw, true, true, &[], spoken);
+        assert_eq!(
+            run("Hello. New line. How are you? Send it.", ALL),
+            Some(("Hello.\nHow are you?".to_string(), true))
+        );
+        assert_eq!(
+            run("Hello. Send it.", Spoken::default()),
+            Some(("Hello. Send it.".to_string(), false))
+        );
+        assert_eq!(
+            run("Hello. New line. Bye.", Spoken::default()),
+            Some(("Hello. New line. Bye.".to_string(), false))
+        );
+        assert_eq!(
+            run("Please send it.", ALL),
+            Some(("Please send it.".to_string(), false))
+        );
+    }
+
+    #[test]
+    fn nothing_left_after_spoken_commands_is_no_speech() {
+        let run = |raw: &str| finish_transcript(raw, true, true, &[], ALL);
+        assert_eq!(run("Scratch that."), None);
+        assert_eq!(
+            run("Press enter."),
+            None,
+            "a bare send phrase presses nothing"
+        );
+        assert_eq!(run("Hello. Scratch that. Send it."), None);
+    }
+
+    #[test]
+    fn spoken_commands_need_english_output() {
+        let out = finish_transcript("Hola. New line. Send it.", true, false, &[], ALL);
+        assert_eq!(out, Some(("Hola. New line. Send it.".to_string(), false)));
+    }
+
+    #[test]
+    fn the_send_phrase_is_read_before_replacements() {
+        let rules = [rule("ship", "send it")];
+        let out = finish_transcript("Done. Ship.", true, true, &rules, ALL);
+        assert_eq!(out, Some(("Done. send it.".to_string(), false)));
     }
 
     #[test]

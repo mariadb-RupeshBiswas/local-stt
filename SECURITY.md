@@ -21,6 +21,7 @@ steps to reproduce and the impact you see.
 | Microphone | Record your speech | Only while the push-to-talk shortcut is held, or between the two presses of the hands-free shortcut; and for 2 seconds when you click Test Microphone in setup (nothing kept but whether it heard you) |
 | Keyboard events | Detect the shortcut | Always while running; only the keys currently held are kept in memory to match the shortcut, never recorded, stored or sent. One key is held back from the focused app: the hands-free key (Space by default), and only while its exact modifiers are down |
 | Synthetic paste keystroke | Type the text for you | After each dictation, when Paste is on |
+| Synthetic Return keystroke | Press Return once after the paste, to send a message | When a dictation ends with "press enter" or "send it", Settings > Say "press enter" to send is on (default off) and the paste went through |
 | Clipboard (write, marked private) | Hand over the text; clipboard managers, Windows clipboard history and cloud clipboard skip it. macOS Universal Clipboard may still share it with your own nearby devices when Handoff is on | After each dictation |
 | Network | Download a model from `huggingface.co/ggerganov/whisper.cpp` (the whisper.cpp author's repository) over HTTPS | First run and when you choose another model |
 | Network | Download the voice model for telling speakers apart from `github.com/k2-fsa/sherpa-onnx` releases over HTTPS, checked against a pinned SHA-256 (Mac with Apple silicon and Windows x64) | Once, the first time you start a note |
