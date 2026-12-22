@@ -46,8 +46,7 @@ pub fn focused() -> Option<Focused> {
     }
     // SAFETY: a live client; a focus that vanished meanwhile comes back as an error.
     let element = unsafe { auto.GetFocusedElement() }.ok()?;
-    // local-stt's own window (Settings, the Words list) is never watched.
-    // SAFETY: a plain property read on a live element.
+    // SAFETY: a plain property read on a live element; local-stt's own window is never watched.
     let owner = unsafe { element.CurrentProcessId() }.ok()?;
     if u32::try_from(owner).ok() == Some(std::process::id()) {
         return None;
@@ -89,8 +88,7 @@ impl TextBox for Focused {
         if !same.is_ok_and(|same| same.as_bool()) {
             return Look::Gone;
         }
-        // Checked on every look and before any text is read: a password box's text is never asked for.
-        // SAFETY: a plain property read on a live element.
+        // SAFETY: a plain property read on a live element, before any text is read, on every look.
         let password = unsafe { self.element.CurrentIsPassword() };
         if password.map_or(true, |p| p.as_bool()) {
             return Look::Gone;

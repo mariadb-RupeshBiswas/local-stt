@@ -32,9 +32,7 @@ pub const TIMING: Timing = Timing {
     looks: 180,
 };
 
-/// The box just after the paste and as the user left it; None when the paste never showed or nothing changed.
-/// Only text seen twice in a row counts, so a word still being typed is never learned half done.
-/// `wait` sleeps and returns false once watching should stop (another dictation, learning turned off).
+/// The box after the paste and as last seen twice in a row (never a word half typed); None when nothing changed.
 pub fn watch(
     text_box: &mut impl TextBox,
     pasted: &str,

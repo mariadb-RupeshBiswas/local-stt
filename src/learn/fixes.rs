@@ -18,7 +18,7 @@ const MAX_FIXES: usize = 3;
 // The changed middle of the text box is diffed only up to this many words; more is a rewrite.
 const MAX_DIFF_WORDS: usize = 400;
 
-// Smart quotes become straight apostrophes like the pasted text has, and stray control characters (a NUL from a terminal) become spaces.
+// Smart quotes become straight apostrophes, as pasted; a stray control character (a NUL) becomes a space.
 fn normalize(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -148,8 +148,7 @@ fn diff(a: &[&str], b: &[&str]) -> Option<Vec<Hunk>> {
     Some(hunks)
 }
 
-// Drops words at either end of a change that differ only in case ("the rupees" to "The Rupesh"):
-// a capital at a sentence start is not part of the fix.
+// Drops edge words that differ only in case: "the rupees" to "The Rupesh" is the fix "rupees" to "Rupesh".
 fn trim_case_edges(hunk: &Hunk, a: &[&str], b: &[&str]) -> Hunk {
     let same = |x: &str, y: &str| x.to_lowercase() == y.to_lowercase();
     let mut old = hunk.old.clone();
@@ -200,7 +199,7 @@ fn starts_sentence(text: &str, at: usize) -> bool {
     true
 }
 
-// The pasted words in the old text, and the changes that touch them; None when the paste is not there or the diff is too big.
+// Where the pasted words sit in the old text, and the changes touching them; None if absent or too big.
 fn changes_to_paste(
     before_words: &[&str],
     after_words: &[&str],

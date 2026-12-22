@@ -74,8 +74,7 @@ pub fn epoch() -> u64 {
     EPOCH.load(Ordering::SeqCst)
 }
 
-/// One learning pass over the fixes found after a paste; true when the learned rules changed.
-/// Nothing is learned when learning was turned off since `epoch` was read.
+/// One learning pass over a paste's fixes, unless learning was turned off since `epoch`; true when rules changed.
 pub fn teach(found: &[fixes::Fix], own: &[WordReplacement], epoch: u64) -> bool {
     with_learned(|learned| {
         let now = EPOCH.load(Ordering::SeqCst);
@@ -104,8 +103,7 @@ fn learn_if_current(
     (now == began).then(|| learned.learn(found, own))
 }
 
-/// Watches the focused text box after a paste, on its own thread, and learns from the fixes made there.
-/// `still_on` is asked before every look, so turning learning off stops the watch within a second.
+/// Watches the focused box after a paste on its own thread, asking `still_on` before every look, and learns its fixes.
 #[cfg(any(target_os = "macos", windows))]
 pub fn after_paste(
     pasted: &str,
