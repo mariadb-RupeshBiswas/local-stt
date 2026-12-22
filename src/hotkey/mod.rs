@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -58,6 +59,9 @@ pub enum HotkeyEvent {
     Cancel,
     Captured(Combo),
 }
+
+/// Name the OS hooks give the Esc key when they report a key event.
+const ESCAPE_KEY: &str = "Escape";
 
 pub struct KeyState {
     pub modifiers: BTreeSet<Modifier>,
@@ -173,6 +177,10 @@ pub(crate) struct Core {
     capture: Option<Peak>,
     escape_down: bool,
     keys_up: bool,
+    // Set by the app while a recording runs; Esc then cancels it and must not reach the focused app.
+    recording: Arc<AtomicBool>,
+    // True from a swallowed Esc key-down until its key-up, so the pair is never split.
+    esc_swallowed: bool,
 }
 
 impl Core {
@@ -184,6 +192,8 @@ impl Core {
             capture: None,
             escape_down: false,
             keys_up: true,
+            recording: Arc::new(AtomicBool::new(false)),
+            esc_swallowed: false,
         }
     }
 
@@ -208,6 +218,25 @@ impl Core {
             .into_iter()
             .flatten()
             .any(|t| t.key.as_deref() == Some(event_key) && *modifiers == t.modifiers)
+    }
+
+    /// Esc that cancels a recording is held back from the focused app; Esc at any other time passes.
+    fn swallows_escape(&mut self, event_key: &str, escape_down: bool) -> bool {
+        if event_key != ESCAPE_KEY {
+            return false;
+        }
+        if !escape_down {
+            return std::mem::take(&mut self.esc_swallowed);
+        }
+        if self.capture.is_some() {
+            self.esc_swallowed = false;
+            return false;
+        }
+        if self.esc_swallowed || self.recording.load(Ordering::SeqCst) {
+            self.esc_swallowed = true;
+            return true;
+        }
+        false
     }
 
     fn set_toggle(&mut self, combo: Option<Combo>) {
@@ -285,7 +314,7 @@ fn lock(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
 }
 
 // Called from the OS hook threads: match under the lock, send after releasing it.
-// Returns true when the OS should drop this key event (only the hands-free key, see `swallows`).
+// Returns true when the OS should drop this key event (the hands-free key, and Esc while recording).
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub(crate) fn dispatch(
     core: &Mutex<Core>,
@@ -296,7 +325,18 @@ pub(crate) fn dispatch(
     let (events, swallow) = {
         let mut guard = lock(core);
         let events = guard.feed_all(state);
-        let swallow = event_key.is_some_and(|k| guard.swallows(k, &state.modifiers));
+        let swallow = match event_key {
+            Some(k) => {
+                guard.swallows(k, &state.modifiers) || guard.swallows_escape(k, state.escape)
+            }
+            None => {
+                // A reset or modifier change with Esc up means a lost key-up must not linger.
+                if !state.escape {
+                    guard.esc_swallowed = false;
+                }
+                false
+            }
+        };
         (events, swallow)
     };
     for event in events {
@@ -307,10 +347,16 @@ pub(crate) fn dispatch(
 
 pub struct Hook {
     core: Arc<Mutex<Core>>,
+    recording: Arc<AtomicBool>,
     _guard: os::Guard,
 }
 
 impl Hook {
+    /// Tell the hook a recording is running, so Esc cancels it without also reaching the focused app.
+    pub fn set_recording(&self, on: bool) {
+        self.recording.store(on, Ordering::SeqCst);
+    }
+
     pub fn set_combo(&self, combo: Combo) {
         lock(&self.core).matcher.set_combo(combo);
     }
@@ -429,9 +475,11 @@ pub fn display(c: &Combo) -> String {
 
 pub fn start(combo: Combo, tx: Sender<HotkeyEvent>) -> Result<Hook, String> {
     let core = Arc::new(Mutex::new(Core::new(combo)));
+    let recording = Arc::clone(&lock(&core).recording);
     let guard = os::spawn(Arc::clone(&core), tx)?;
     Ok(Hook {
         core,
+        recording,
         _guard: guard,
     })
 }
@@ -563,6 +611,73 @@ mod dual_tests {
         let mut c = core();
         c.set_toggle(None);
         assert!(!c.swallows("Space", &fs));
+    }
+
+    #[test]
+    fn escape_passes_when_no_recording_runs() {
+        let mut c = core();
+        assert!(!c.swallows_escape("Escape", true));
+        assert!(!c.swallows_escape("Escape", false));
+    }
+
+    #[test]
+    fn escape_is_held_back_for_the_whole_press_while_recording() {
+        let mut c = core();
+        c.recording.store(true, Ordering::SeqCst);
+        assert!(c.swallows_escape("Escape", true));
+        // Auto-repeat, and a recording that ended mid-press, still swallow the same press.
+        c.recording.store(false, Ordering::SeqCst);
+        assert!(c.swallows_escape("Escape", true));
+        assert!(c.swallows_escape("Escape", false));
+        // The next press is a normal Esc again.
+        assert!(!c.swallows_escape("Escape", true));
+        assert!(!c.swallows_escape("Escape", false));
+    }
+
+    #[test]
+    fn an_esc_up_for_a_passed_down_is_not_swallowed() {
+        let mut c = core();
+        assert!(!c.swallows_escape("Escape", true));
+        c.recording.store(true, Ordering::SeqCst);
+        assert!(!c.swallows_escape("Escape", false));
+    }
+
+    #[test]
+    fn escape_passes_during_shortcut_capture_and_other_keys_are_untouched() {
+        let mut c = core();
+        c.recording.store(true, Ordering::SeqCst);
+        c.set_capture(true);
+        assert!(!c.swallows_escape("Escape", true));
+        assert!(!c.swallows_escape("Escape", false));
+        c.set_capture(false);
+        assert!(!c.swallows_escape("A", true));
+        assert!(!c.swallows_escape("Space", true));
+        assert!(!c.swallows_escape("Other", false));
+    }
+
+    #[test]
+    fn dispatch_swallows_escape_only_while_recording() {
+        let c = Mutex::new(core());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let flag = Arc::clone(&lock(&c).recording);
+        assert!(!dispatch(&c, &tx, &st(&[], None, true), Some("Escape")));
+        assert!(!dispatch(&c, &tx, &st(&[], None, false), Some("Escape")));
+        flag.store(true, Ordering::SeqCst);
+        assert!(dispatch(&c, &tx, &st(&[], None, true), Some("Escape")));
+        assert!(dispatch(&c, &tx, &st(&[], None, false), Some("Escape")));
+        let events: Vec<HotkeyEvent> = rx.try_iter().collect();
+        assert_eq!(events, vec![HotkeyEvent::Cancel, HotkeyEvent::Cancel]);
+    }
+
+    #[test]
+    fn a_reset_with_esc_up_clears_a_lost_key_up() {
+        let c = Mutex::new(core());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        lock(&c).recording.store(true, Ordering::SeqCst);
+        assert!(dispatch(&c, &tx, &st(&[], None, true), Some("Escape")));
+        lock(&c).recording.store(false, Ordering::SeqCst);
+        dispatch(&c, &tx, &st(&[], None, false), None);
+        assert!(!dispatch(&c, &tx, &st(&[], None, true), Some("Escape")));
     }
 
     #[test]

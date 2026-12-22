@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [base, small, medium, large-v3]
+        model: [base, small, medium, large-v3, large-v3-turbo]
     # pinned: a newer GCC quantizes q5_0 to different bytes than the shipped files.
     runs-on: ubuntu-24.04
     timeout-minutes: 60

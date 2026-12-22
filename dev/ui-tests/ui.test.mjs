@@ -105,6 +105,13 @@ const calls = (page) => page.evaluate(() => window.__calls.slice());
   await page.waitForTimeout(550); // about 3.15 s
   check("warning faded out by ~3 s", (await ov.getAttribute("data-visible")) === "false");
 
+  // no sound: a warning mid-recording, then Recording comes back before the warning's 3 s fade
+  await btn("No Sound").click();
+  check("no-sound warning shows its label", (await reach("warning")) && await live.locator(".ov-label", { hasText: "No sound from the microphone" }).waitFor({ state: "attached", timeout: 3000 }).then(() => true, () => false));
+  check("recording comes back after the no-sound warning", await reach("recording"));
+  await page.waitForTimeout(1500); // past the warning's own 3 s hide
+  check("the pill stays up after the no-sound warning", (await ov.getAttribute("data-visible")) === "true" && (await ov.getAttribute("data-state")) === "recording" && (await live.locator(".ov-label").textContent()) === "Recording");
+
   // positioning: no timer, no auto-hide, grab cursor
   await btn("Move Pill").click();
   await page.waitForTimeout(500);
@@ -643,6 +650,54 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 
+// ---------- toast: call ended, stop note? ----------
+{
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 60 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("file://" + ROOT + "/ui/toast.html");
+  await page.evaluate(() => {
+    window.__calls = [];
+    const fake = { core: { invoke: (cmd) => { window.__calls.push(cmd); return Promise.resolve(); } } };
+    document.body.textContent = "";
+    window.__toast = window.mountToast(document.body, fake);
+    window.__toast.show({ kind: "ended", reason: "released", call: "Zoom", noteId: "n1", showMs: 5000, solid: true });
+  });
+  const visible = async (name) => page.getByRole("button", { name }).isVisible();
+  check("the ended toast asks Call ended, Stop note?", (await page.locator(".toast-title").textContent()) === "Call ended" && (await page.locator(".toast-sub").textContent()) === "Stop note?");
+  check("it offers Stop note and Keep recording, not Start note or close", (await visible("Stop note")) && (await visible("Keep recording")) && !(await visible("Start note")) && (await page.locator(".toast-close").isHidden()));
+  const fit = await page.evaluate(() => {
+    const t = document.querySelector(".toast");
+    const title = document.querySelector(".toast-title");
+    const right = Math.max(...[...t.querySelectorAll("button")].filter((b) => !b.hidden).map((b) => b.getBoundingClientRect().right));
+    return { overflow: t.scrollWidth > t.clientWidth, cut: title.scrollWidth > title.clientWidth, right, width: t.clientWidth };
+  });
+  check("the ended toast fits its 360 px window with the title whole", !fit.overflow && !fit.cut && fit.right <= fit.width, fit);
+  await page.getByRole("button", { name: "Keep recording" }).click();
+  check("Keep recording only puts the toast away", (await page.evaluate(() => window.__calls.join(","))) === "toast_dismiss" && (await page.locator(".toast").isHidden()));
+  await page.evaluate(() => { window.__calls = []; window.__toast.show({ kind: "ended", reason: "quiet", call: null, showMs: 5000 }); });
+  check("a quiet call says All quiet", (await page.locator(".toast-title").textContent()) === "All quiet");
+  await page.getByRole("button", { name: "Stop note" }).click();
+  check("Stop note stops the note and puts the toast away", (await page.evaluate(() => window.__calls.join(","))) === "stop_note,toast_dismiss" && (await page.locator(".toast").isHidden()));
+  await page.evaluate(() => { window.__calls = []; window.__toast.show({ kind: "ended", reason: "released", showMs: 300 }); });
+  await page.waitForTimeout(500);
+  check("an ignored ended toast goes away and never stops the note", (await page.evaluate(() => window.__calls.join(","))) === "toast_dismiss");
+  await page.evaluate(() => window.__toast.show({ call: "Zoom", showMs: 5000 }));
+  check("a later call-detected toast is the start kind again", (await page.locator(".toast-title").textContent()) === "Zoom call detected" && (await visible("Start note")) && !(await visible("Stop note")) && !(await visible("Keep recording")) && (await page.locator(".toast-close").isVisible()));
+  check("no page errors (toast ended)", errors.length === 0, errors);
+  await ctx.close();
+}
+
+// ---------- preview: call toast view ----------
+{
+  const { page, ctx, errors } = await open("?view=toast&scheme=both");
+  check("the toast preview shows start, ended and quiet in both schemes", (await page.locator(".pv-toast .toast").count()) === 6 && (await page.locator(".pv-toast[data-name='ended'] .toast-title").first().textContent()) === "Call ended" && (await page.locator(".pv-toast[data-name='quiet'] .toast-title").first().textContent()) === "All quiet");
+  check("the ended preview shows Stop note and Keep recording", (await page.locator(".pv-toast[data-name='ended'] .toast-stop:visible").count()) === 2 && (await page.locator(".pv-toast[data-name='ended'] .toast-keep:visible").count()) === 2);
+  check("no page errors (toast preview)", errors.length === 0, errors);
+  await ctx.close();
+}
+
 // ---------- main: Settings > Notes > Echo cancellation ----------
 {
   const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light");
@@ -885,6 +940,16 @@ for (const dark of [false, true]) {
   check("Continue saves the consent flag and starts the note", (await page.evaluate(() => window.__cfg.includes('set_config:{"notes_consent_seen":true}'))) && (await page.evaluate(() => window.__calls)).includes("start_note"));
   check("the live note shows Recording, a timer, Stop and Copy Consent Line", (await panel.locator(".note-live .note-rec-label").textContent()) === "Recording" && (await panel.locator(".note-live .btn", { hasText: "Stop" }).count()) === 1 && (await panel.locator(".note-live .btn", { hasText: "Copy Consent Line" }).count()) === 1);
   check("an empty live note says lines come after pauses", (await panel.locator(".turn-empty").textContent()).startsWith("Listening."));
+  const muteBtn = panel.locator(".note-live .note-mute");
+  check("the live note offers Mute my mic, not pressed", (await muteBtn.textContent()) === "Mute my mic" && (await muteBtn.getAttribute("aria-pressed")) === "false" && (await panel.locator(".note-muted").count()) === 0);
+  await muteBtn.click();
+  await page.waitForTimeout(150);
+  check("Mute my mic asks the app to mute and shows the muted state", (await page.evaluate(() => window.__calls)).includes("set_note_mic_muted:true") && (await muteBtn.textContent()) === "Unmute" && (await muteBtn.getAttribute("aria-pressed")) === "true" && (await panel.locator(".note-live .note-muted").textContent()) === "Mic muted");
+  check("focus stays on the mute button after it re-renders", await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("note-mute")));
+  check("the muted button looks pressed", await page.evaluate(() => getComputedStyle(document.querySelector(".note-mute")).boxShadow.includes("inset")));
+  await muteBtn.click();
+  await page.waitForTimeout(150);
+  check("Unmute turns the microphone back on", (await page.evaluate(() => window.__calls)).includes("set_note_mic_muted:false") && (await muteBtn.textContent()) === "Mute my mic" && (await muteBtn.getAttribute("aria-pressed")) === "false" && (await panel.locator(".note-muted").count()) === 0);
   await page.evaluate(() => window.__emit("note-segment", { id: "feedfacecafe0001", segment: { start_ms: 2000, end_ms: 4000, speaker: "others", text: "<b>Hello</b> from the call." } }));
   await page.evaluate(() => window.__emit("note-segment", { id: "feedfacecafe0001", segment: { start_ms: 500, end_ms: 1500, speaker: "me", text: "Can everyone hear me?" } }));
   await page.waitForTimeout(150);
@@ -1057,7 +1122,8 @@ for (const dark of [false, true]) {
 // ---------- main: Model ----------
 {
   const { page, ctx, errors } = await open("?view=main&tab=model&scheme=light");
-  const row = (name) => page.locator("#panel-model .speech-list .mrow", { hasText: name });
+  // exact names: "Large v3" must not also match the "Large v3 Turbo" row
+  const row = (name) => page.locator("#panel-model .speech-list .mrow", { has: page.locator(".mrow-name", { hasText: new RegExp("^" + name + "$") }) });
   check("model rows are not radios and have no tab stops", (await page.locator("#panel-model .speech-list .mrow[role=radio], .card[role=radiogroup], .mrow[tabindex]").count()) === 0);
   check("Active shown for the loaded model", (await row("Small").locator(".pill-active").count()) === 1 && (await row("Medium").locator(".pill-active").count()) === 0);
   check("unsupported row has no action button and keeps its reasons", (await row("Large v3").locator(".mrow-head button").count()) === 0 && (await row("Large v3").locator(".reasons li").count()) === 2);
@@ -1066,6 +1132,16 @@ for (const dark of [false, true]) {
   check("no Delete on the active model or one not on disk", (await row("Small").getByRole("button", { name: /^Delete/ }).count()) === 0 && (await row("Medium").getByRole("button", { name: /^Delete/ }).count()) === 0);
   await row("Large v3").getByRole("button", { name: "View Large v3 on Hugging Face" }).click();
   check("Hugging Face opens through the app by model id, even for an unsupported model", (await calls(page)).includes("open_model_page:large-v3"), await calls(page));
+  check("Turbo is marked Not for translation while English output is on, Large v3 is not", (await row("Large v3 Turbo").locator(".tag", { hasText: "Not for translation" }).count()) === 1 && (await row("Large v3").locator(".tag", { hasText: "Not for translation" }).count()) === 0);
+  check("Turbo is never Recommended", (await row("Large v3 Turbo").locator(".tag-blue").count()) === 0);
+  await page.keyboard.press("Meta+5");
+  await page.getByRole("radiogroup", { name: "Output language" }).getByRole("radio", { name: "Spoken language" }).click();
+  await page.keyboard.press("Meta+4");
+  check("Spoken language output drops the Not for translation tag", (await row("Large v3 Turbo").locator(".tag", { hasText: "Not for translation" }).count()) === 0);
+  await page.keyboard.press("Meta+5");
+  await page.getByRole("radiogroup", { name: "Output language" }).getByRole("radio", { name: "English" }).click();
+  await page.keyboard.press("Meta+4");
+  check("English output brings the tag back", (await row("Large v3 Turbo").locator(".tag", { hasText: "Not for translation" }).count()) === 1);
   const act = row("Medium").locator(".mrow-head button");
   const box = await act.boundingBox();
   check("Download is a real 28 pt button with the size", (await act.textContent()) === "Download 514 MB" && box.height >= 28, box);
@@ -1466,6 +1542,23 @@ for (const how of ["visibilitychange", "pagehide"]) {
   await page.waitForTimeout(250);
   check("Smart formatting toggle sends smart_format false", (await cfg()).includes('set_config:{"smart_format":false}') && (await smart.getAttribute("aria-checked")) === "false", await cfg());
 
+  const spokenSw = page.getByRole("switch", { name: "Spoken commands" });
+  const sendSw = page.getByRole("switch", { name: 'Say "press enter" to send' });
+  check("Spoken commands and press enter sit right after Smart formatting", titles.indexOf("Spoken commands") === titles.indexOf("Smart formatting") + 1 && titles.indexOf('Say "press enter" to send') === titles.indexOf("Smart formatting") + 2, titles);
+  check("Spoken commands copy", (await descOf("Spoken commands")) === 'Say "new line", "new paragraph" or "scratch that" while you dictate. English output only; notes are never edited.');
+  check("press enter copy", (await descOf('Say "press enter" to send')) === 'End with "press enter" or "send it" to paste and then press Return once. English output only.');
+  check("Spoken commands starts on, press enter starts off", (await spokenSw.getAttribute("aria-checked")) === "true" && (await sendSw.getAttribute("aria-checked")) === "false" && (await sendSw.isEnabled()));
+  await spokenSw.click();
+  await sendSw.click();
+  await page.waitForTimeout(250);
+  check("both switches save through set_config", (await cfg()).includes('set_config:{"spoken_commands":false}') && (await cfg()).includes('set_config:{"press_enter_to_send":true}') && (await sendSw.getAttribute("aria-checked")) === "true", await cfg());
+  await page.getByRole("switch", { name: "Paste into the focused app" }).click();
+  await page.waitForTimeout(250);
+  check("press enter is disabled while paste is off", !(await sendSw.isEnabled()));
+  await page.getByRole("switch", { name: "Paste into the focused app" }).click();
+  await page.waitForTimeout(250);
+  check("press enter is enabled again with paste on", await sendSw.isEnabled());
+
   const live = page.getByRole("switch", { name: "Live transcription" });
   const overlay = page.getByRole("switch", { name: "Show overlay" });
   check("Live transcription sits right after Show overlay", titles.indexOf("Live transcription") === titles.indexOf("Show overlay") + 1, titles);
@@ -1716,6 +1809,24 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 {
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light");
+  const sw = page.getByRole("switch", { name: "Double-tap to keep listening" });
+  check("Double-tap switch starts off", (await sw.getAttribute("aria-checked")) === "false");
+  const row = page.locator(".srow").filter({ has: sw });
+  check("Double-tap row says how to stop", /Tap it once more to stop\.$/.test(await row.locator(".srow-desc").textContent()));
+  await sw.click();
+  await page.waitForTimeout(300);
+  check("Double-tap switch saves double_tap_hands_free", (await page.evaluate(() => window.__cfg)).includes('set_config:{"double_tap_hands_free":true}'));
+  check("Double-tap switch turns on", (await sw.getAttribute("aria-checked")) === "true");
+  check("no page errors (double-tap)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&dtap=on");
+  check("Double-tap switch shows a saved on", (await page.getByRole("switch", { name: "Double-tap to keep listening" }).getAttribute("aria-checked")) === "true");
+  await ctx.close();
+}
+{
   const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&apps=off&h=2400", { tall: true });
   const titles = await page.locator("#panel-insights .group-title").allTextContents();
   check("app insights off hides the apps card", !titles.includes("Where you dictate") && (await page.locator(".apps-list").count()) === 0, titles);
@@ -1726,6 +1837,50 @@ for (const dark of [false, true]) {
   const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=firstmonth&h=1800", { tall: true });
   check("a first month shows a dash for the change, not 0%", (await page.locator("#panel-insights .stat", { hasText: "vs September" }).locator(".stat-value").textContent()) === "-");
   check("no page errors (insights first month)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&h=1800", { tall: true });
+  check("outside December and January there is no year recap", (await page.locator(".year-card").count()) === 0 && !(await page.locator("#panel-insights .group-title").allTextContents()).some((t) => t.endsWith("in words")));
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=year&h=2400", { tall: true });
+  const titles = await page.locator("#panel-insights .group-title").allTextContents();
+  check("the year recap comes first, titled with its year", titles[0] === "Your 2026 in words" && titles[1] === "Workday streak", titles);
+  const card = page.locator(".year-card");
+  const val = async (label) => card.locator(".stat", { has: page.locator(".stat-label", { hasText: label }) }).locator(".stat-value").textContent();
+  check("year totals use thousands separators", (await val(/^Words$/)) === "61,200" && (await val("Dictations")) === "2,310" && (await val("Active days")) === "182", [await val(/^Words$/), await val("Dictations")]);
+  check("best month and best day name their words", (await val("Best month")) === "March" && (await card.locator(".stat-label", { hasText: "Best month" }).textContent()) === "Best month, 7,400 words" && (await val("Best day")) === "Mar 17");
+  check("longest streak is in workdays and time saved in hours", (await val("Longest streak")) === "41 workdays" && (await val("Time saved")) === "21.5 hours");
+  check("top app shows with App insights on", (await val("Top app")) === "Slack");
+  check("twelve month bars, January first, with a readable summary", (await card.locator(".ymonths .hour").count()) === 12 && (await card.locator(".ymonths").getAttribute("aria-label")) === "Words by month. Busiest month: March, 7,400 words." && (await card.locator(".ymonths .hour").first().getAttribute("title")) === "January: 3,100 words");
+  check("the typing estimate is stated", (await card.locator(".ins-line").textContent()) === "Time saved is estimated against typing at 40 words a minute");
+  check("no page errors (insights year)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=year&apps=off&h=2400", { tall: true });
+  check("App insights off hides the top app", (await page.locator(".year-card .stat-label", { hasText: "Top app" }).count()) === 0 && (await page.locator(".year-card .stats-3").count()) === 1);
+  check("no page errors (insights year, apps off)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=year&topapp=long&h=2400", { tall: true });
+  const cell = page.locator(".year-card .stat", { has: page.locator(".stat-label", { hasText: "Top app" }) });
+  const fit = await cell.evaluate((c) => { const v = c.querySelector(".stat-value"); return { ellipsis: getComputedStyle(v).textOverflow, inside: c.getBoundingClientRect().right <= c.closest(".year-card").getBoundingClientRect().right }; });
+  check("a long top app name is cut with an ellipsis inside the card", fit.ellipsis === "ellipsis" && fit.inside, fit);
+  check("no page errors (insights year, long app)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await open("?view=main&tab=insights&scheme=light&insights=yearpartial&h=2400", { tall: true });
+  const card = page.locator(".year-card");
+  const bars = card.locator(".ymonths .hour");
+  check("months before Insights began are dashed and say -, tracked empty months are not", (await bars.nth(0).getAttribute("class")) === "hour ymonth-none" && (await bars.nth(0).getAttribute("title")) === "January: -" && (await bars.nth(8).getAttribute("class")) === "hour" && (await bars.nth(8).getAttribute("title")) === "September: 0 words");
+  check("an empty top app shows a dash, not 0", (await card.locator(".stat", { has: page.locator(".stat-label", { hasText: "Top app" }) }).locator(".stat-value").textContent()) === "-");
+  check("a one-day streak reads singular", (await card.locator(".stat", { has: page.locator(".stat-label", { hasText: "Longest streak" }) }).locator(".stat-value").textContent()) === "1 workday");
+  check("no page errors (insights partial year)", errors.length === 0, errors);
   await ctx.close();
 }
 {
@@ -2835,19 +2990,24 @@ for (const dark of [false, true]) {
   await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light" }), dark);
   check(name + ": a payload with no solid field is not solid", await page.evaluate(() => !document.querySelector(".toast").classList.contains("solid")));
   await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light", solid: true }), dark);
-  const ratio = await page.evaluate(() => {
+  const ratioOf = (sel) => page.evaluate((sel) => {
     const parse = (c) => { const p = c.match(/rgba?\(([^)]+)\)/)[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p[3] === undefined ? 1 : p[3] }; };
     const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
     const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
     const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
     const surface = parse(getComputedStyle(document.querySelector(".toast")).backgroundColor);
-    const cs = getComputedStyle(document.querySelector(".toast-start"));
+    const cs = getComputedStyle(document.querySelector(sel));
     const bg = over(parse(cs.backgroundColor), surface);
     const fg = over(parse(cs.color), bg);
     const l = [lum(fg), lum(bg)].sort((x, y) => y - x);
     return +((l[0] + 0.05) / (l[1] + 0.05)).toFixed(2);
-  });
+  }, sel);
+  const ratio = await ratioOf(".toast-start");
   check(name + ": Start note passes 4.5:1 on the solid toast", ratio >= 4.5, ratio);
+  await page.evaluate((d) => window.__toast.show({ kind: "ended", reason: "released", showMs: 8000, theme: d ? "dark" : "light", solid: true }), dark);
+  const stopRatio = await ratioOf(".toast-stop");
+  const keepRatio = await ratioOf(".toast-keep");
+  check(name + ": Stop note and Keep recording pass 4.5:1 on the solid toast", stopRatio >= 4.5 && keepRatio >= 4.5, { stopRatio, keepRatio });
   check("no page errors (toast solid, " + name + ")", errors.length === 0, errors);
   await ctx.close();
 }
@@ -2943,6 +3103,68 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 
+// ---------- main: Settings > built-in microphone and auto-delete ----------
+{
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light");
+  const builtin = page.getByRole("switch", { name: "Use the built-in microphone" });
+  check("the built-in microphone switch is off by default", (await builtin.getAttribute("aria-checked")) === "false");
+  await builtin.click();
+  await page.waitForTimeout(250);
+  check("turning the built-in microphone on saves it", (await page.evaluate(() => window.__cfg)).includes('set_config:{"builtin_microphone":true}'));
+  await page.getByLabel("Microphone", { exact: true }).selectOption("USB Audio Device");
+  await page.waitForTimeout(250);
+  check("a chosen microphone disables the built-in switch and says why", (await builtin.isDisabled())
+    && (await page.locator(".srow", { has: builtin }).locator(".srow-desc").textContent()) === "Applies only when Microphone is System default.");
+
+  const keep = page.getByLabel("Keep dictation history");
+  check("Keep dictation history offers Forever to 7 days, Forever by default",
+    (await keep.locator("option").allTextContents()).join(",") === "Forever,1 year,90 days,30 days,7 days" && (await keep.inputValue()) === "0");
+  await keep.selectOption("7");
+  await page.waitForTimeout(250);
+  check("a shorter choice counts first and asks, naming how many go",
+    (await calls(page)).includes("count_older_than:history:7")
+    && (await page.locator("dialog.dlg[open] .dlg-title").textContent()) === "Delete 1 dictation?"
+    && (await page.locator("dialog.dlg[open] .dlg-body").textContent()) === "Your dictations older than 7 days will be deleted from this Mac now, and each time local-stt starts. It can't be undone.");
+  check("the select shows the saved choice while it asks", (await keep.inputValue()) === "0");
+  await page.locator("dialog.dlg .btn", { hasText: "Cancel" }).click();
+  await page.waitForTimeout(150);
+  check("cancel saves nothing", !(await page.evaluate(() => window.__cfg)).some((c) => c.includes("history_keep_days")) && (await keep.inputValue()) === "0");
+  await keep.selectOption("7");
+  await page.waitForTimeout(250);
+  await page.locator("dialog.dlg .btn-danger-solid").click();
+  await page.waitForTimeout(300);
+  check("confirm saves the number of days", (await page.evaluate(() => window.__cfg)).includes('set_config:{"history_keep_days":7}') && (await keep.inputValue()) === "7");
+  await page.locator("#tab-history").click();
+  await page.waitForTimeout(300);
+  check("the dictation older than 7 days is gone from History", (await page.locator("#panel-history", { hasText: "Add a line to the changelog" }).count()) === 0
+    && (await page.locator("#panel-history", { hasText: "Draft a short reply" }).count()) === 1);
+  await page.locator("#tab-settings").click();
+  await page.waitForTimeout(150);
+  await keep.selectOption("30");
+  await page.waitForTimeout(250);
+  check("a longer choice saves without asking", (await page.locator("dialog.dlg[open]").count()) === 0 && (await page.evaluate(() => window.__cfg)).includes('set_config:{"history_keep_days":30}'));
+
+  const notes = page.getByLabel("Keep notes");
+  check("Keep notes is Forever by default", (await notes.inputValue()) === "0");
+  await notes.selectOption("90");
+  await page.waitForTimeout(250);
+  check("nothing older means no dialog, just the save", (await calls(page)).includes("count_older_than:notes:90")
+    && (await page.locator("dialog.dlg[open]").count()) === 0 && (await page.evaluate(() => window.__cfg)).includes('set_config:{"notes_keep_days":90}'));
+  check("no page errors (auto-delete)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&count=fail");
+  const keep = page.getByLabel("Keep dictation history");
+  await keep.selectOption("7");
+  await page.waitForTimeout(300);
+  check("a failed count saves nothing and says so", (await page.locator("dialog.dlg[open]").count()) === 0
+    && !(await page.evaluate(() => window.__cfg)).some((c) => c.includes("history_keep_days"))
+    && (await keep.inputValue()) === "0"
+    && (await page.locator(".toast", { hasText: "Couldn't count dictations" }).count()) === 1);
+  await ctx.close();
+}
+
 // ---------- static hygiene ----------
 {
   const files = ["main.js", "overlay.js", "live.js", "toast.js", "main.css", "overlay.css", "live.css", "toast.css", "tokens.css", "main.html", "overlay.html", "live.html", "toast.html"].map((f) => [f, fs.readFileSync(ROOT + "/ui/" + f, "utf8")]);
@@ -2957,7 +3179,7 @@ for (const dark of [false, true]) {
   check("ui/ has no innerHTML, inline style, inline script or em dash", bad.length === 0, bad);
   check("preview lives outside ui/", !fs.existsSync(ROOT + "/ui/preview.html") && fs.existsSync(ROOT + "/dev/preview.html"));
   const refs = [...preview.matchAll(/(?:src|href)="(\.\.\/ui\/[^"]+)"/g)].map((m) => m[1]);
-  check("preview loads ../ui/ files that exist", refs.length === 7 && refs.every((r) => fs.existsSync(ROOT + "/dev/" + r)), refs);
+  check("preview loads ../ui/ files that exist", refs.length === 8 && refs.every((r) => fs.existsSync(ROOT + "/dev/" + r)), refs);
 }
 
 await browser.close();

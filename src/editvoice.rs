@@ -234,28 +234,28 @@ fn run(
         return Err(NO_INSTRUCTION);
     }
     wait_for_keys_up(&s);
-    let previous = clipboard::read_text();
+    let previous = clipboard::read_saved();
     let selection = match copy_selection() {
         Ok(text) => text,
         Err(pill) => {
-            restore(previous.as_deref());
+            restore(previous.as_ref());
             return Err(pill);
         }
     };
     if let Err((why, pill)) = check_selection(&selection) {
-        restore(previous.as_deref());
+        restore(previous.as_ref());
         diag::log(&format!("edit selection: refused ({why})"));
         return Err(pill);
     }
     let rewritten = match rewrite_guarded(&s, model, &heard, &selection) {
         Ok(text) => text,
         Err(pill) => {
-            restore(previous.as_deref());
+            restore(previous.as_ref());
             return Err(pill);
         }
     };
     if clipboard::write_private_retrying(&rewritten).is_err() {
-        restore(previous.as_deref());
+        restore(previous.as_ref());
         diag::log("edit selection: clipboard write failed");
         return Err("Clipboard busy. Try again");
     }
@@ -274,7 +274,7 @@ fn run(
         std::thread::sleep(Duration::from_millis(400));
         // Never overwrite something the user copied in the meantime.
         if clipboard::read_text().as_deref() == Some(rewritten.as_str()) {
-            restore(previous.as_deref());
+            restore(previous.as_ref());
         }
     });
     Ok(None)
@@ -324,10 +324,10 @@ fn copy_selection() -> Result<String, &'static str> {
     Ok(String::new())
 }
 
-// Text goes back as text; a clipboard that held no text (or an image, which cannot be read here) ends empty.
-fn restore(previous: Option<&str>) {
+// Text and HTML go back as dictation restores them; nothing readable (or an image) ends empty, not on the marker.
+fn restore(previous: Option<&clipboard::Saved>) {
     let _ = match previous {
-        Some(text) => clipboard::write_private_retrying(text),
+        Some(saved) => clipboard::restore_private(saved),
         None => clipboard::clear(),
     };
 }

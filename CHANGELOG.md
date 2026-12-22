@@ -13,7 +13,87 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "make this friendlier" or "turn this into bullets". The downloaded summary model rewrites the
   selection on your computer and pastes it over it, so the app's Undo brings the original back.
   The pill shows Listening, then Rewriting. Up to 4,000 characters; without a summary model the
-  setting says so and links to the Model tab. Nothing is saved to History or the log.
+  setting says so and links to the Model tab. Nothing is saved to History or the log, and the
+  clipboard's text and formatting (HTML) are put back afterwards.
+- Settings > Output > **Use the built-in microphone** (off by default): with Microphone on System default, records from the computer's own microphone instead of a Bluetooth headset.
+- Settings > General > **Keep dictation history** and Settings > Notes > **Keep notes**: Forever (default), 1 year, 90, 30 or 7 days. A shorter choice counts what it will delete and asks first; older items go at once and each time local-stt starts.
+- The first settings save after a version change keeps a copy of the old file as `config.json.bak-<version>` (the three newest kept), to copy back over `config.json` before going back to that version.
+
+### Changed
+
+- Settings are saved durably (written to a temporary file, flushed, renamed, folder flushed), and from this version on, keys or values a newer version wrote are kept when this one saves.
+- A broken settings file no longer replaces a `config.json.bak` that still loads.
+- A clean reinstall also deletes the `config.json.bak-<version>` copies.
+
+### Fixed
+
+- A note saved by a newer version (with a status this one does not know) now loads and lists instead of being skipped, and is never rewritten.
+- Spoken commands (Settings, on by default): say "new line" or "new paragraph" for a break, and
+  "scratch that" to drop the sentence (or the clause after a comma) before it. A command counts
+  only as its own clause, so "add a new line of products" stays text. English output only; notes
+  are never edited.
+- Say "press enter" to send (Settings, off by default): a dictation that ends with "press enter" or
+  "send it" as its own sentence is pasted without those words, then Return is pressed once. After a
+  comma or a list number it stays text, and nothing is pressed when the paste did not happen.
+
+### Changed
+
+- Dictations over 30 seconds are transcribed in pieces cut at their quietest moment in the last 6
+  seconds of each 30-second window, so a window edge no longer falls mid-word and drops speech.
+- The prompt-echo check also drops whole Words list entries said in list order with gaps
+  ("Kubernetes, Orchid") or looped ("Orchid, Orchid, Orchid"). Dictating one entry is still kept.
+- Tray menu: Copy Last Dictation and Paste Last Dictation put your newest saved dictation on the
+  clipboard or paste it into the focused app. Both are greyed out when History is off or empty, and
+  the menu never shows the words. They do nothing while a dictation is recording or transcribing.
+- A recording whose microphone delivers only digital silence for 1.5 s (muted or dead input) shows
+  "No sound from the microphone" once, then the pill goes back to Recording.
+- macOS: Accessibility is watched for the whole session. Taking it away shows the tray problem
+  instead of a shortcut that silently stops working; allowing it again restarts the shortcut.
+- Notes: a segment that cannot be transcribed is logged (the cause only), and the note says so
+  once, after the third.
+
+### Changed
+
+- Restore clipboard waits 1.5 s instead of 0.4 s, so slow apps (Electron, remote desktop) read the
+  dictation before the old clipboard comes back, and a rich copy keeps its formatting (HTML).
+- A dictation that only repeats your vocabulary list is transcribed again without the list,
+  instead of being dropped. Live text still drops it.
+- A model file that fails its checksum is deleted, so the Model tab offers the download again.
+- The troubleshooting log records how long the microphone took to open, and a settings save that
+  fails.
+- Double-tap to keep listening (Settings, off by default): tap push-to-talk twice within half a
+  second to keep listening hands-free, and tap it once more to stop.
+
+### Changed
+
+- Esc that cancels a recording no longer also reaches the app you are in; at any other time Esc
+  passes through as usual.
+
+### Fixed
+
+- macOS: paste works on keyboard layouts that move V, such as Dvorak; it presses the key that
+  types v in your current layout.
+- Windows: the paste waits for you to let go of the shortcut's keys (up to 1.5 s), so Ctrl+V no
+  longer arrives with Alt or Shift still held, and the keyboard hook ignores the paste's own keys.
+- **Mute my mic** on a running note: your side of the note goes silent (the microphone keeps
+  running, so echo cancellation still works) while the call side keeps recording. The button
+  reads **Unmute** and a "Mic muted" tag shows while muted; each new note starts unmuted.
+- "Call ended. Stop note?" prompt: while a note records, the call toast asks once when the call app
+  lets go of the microphone and the call is quiet for 5 seconds, or ("All quiet. Stop note?") when
+  both sides are quiet for a minute. **Stop note** stops it, **Keep recording** puts the prompt away; the note never stops
+  on its own. It follows the Detect calls switch.
+
+### Fixed
+
+- Chrome and other Chromium browsers get their accessibility mode switched back off after a
+  note that read names from Google Meet or Teams in the browser.
+- Insights "Your 2026 in words": from 1 December to 31 January, a recap of the year that is ending
+  (words, dictations, active days, best month, best day, longest streak, time saved, top app when
+  App insights is on) with a bar per month. Built from the counts Insights already keeps.
+- Whisper Large v3 Turbo (547 MB): OpenAI's faster cut of Large v3, with a small loss in accuracy
+  and the same 16 GB RAM and GPU needs. It transcribes but does not translate, so it is never Recommended and,
+  with English output on, the Model tab marks it "Not for translation". Also
+  `local-stt fetch-model large-v3-turbo`; the provenance check rebuilds it from OpenAI's checkpoint.
 
 ## [0.16.0] - 2026-12-21
 

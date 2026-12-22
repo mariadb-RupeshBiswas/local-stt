@@ -47,9 +47,9 @@ uvx local-stt
 2. Speak. A small glass recording pill shows a red dot and your live microphone level, with a live preview of your words above it.
 3. Let go. Your words are transcribed on your laptop, tidied, copied to the clipboard and pasted where your cursor is.
 
-**Hands-free:** press **Fn + Shift + Space** (Windows: **Ctrl + Alt + Space**) to start listening, and press it again to stop. Already holding push-to-talk? Add Space to switch to hands-free without stopping. **Esc** cancels either way. A single recording stops and pastes after 5 minutes.
+**Hands-free:** press **Fn + Shift + Space** (Windows: **Ctrl + Alt + Space**) to start listening, and press it again to stop. Already holding push-to-talk? Add Space to switch to hands-free without stopping. With **Double-tap to keep listening** on in Settings, tap push-to-talk twice quickly to keep listening, and tap it once more to stop. **Esc** cancels either way, and while you record it does not also reach the app you are in. A single recording stops and pastes after 5 minutes.
 
-**Edit selection:** select text in any app, hold the Edit selection shortcut (set it in Settings; off until you do) and say how to change it: "make this friendlier", "turn this into bullets", "fix the grammar". The downloaded summary model rewrites it on your computer and pastes it over the selection, so the app's own Undo brings the original back. Up to 4,000 characters; it needs a summary model from the Model tab, and on Windows it stays out of terminals, where Ctrl+C stops the running program. local-stt keeps none of it, in History or the log; text on your clipboard is put back afterwards, but an image or file on it is not, and the selection passes through the clipboard, where a clipboard manager may see it.
+**Edit selection:** select text in any app, hold the Edit selection shortcut (set it in Settings; off until you do) and say how to change it: "make this friendlier", "turn this into bullets", "fix the grammar". The downloaded summary model rewrites it on your computer and pastes it over the selection, so the app's own Undo brings the original back. Up to 4,000 characters; it needs a summary model from the Model tab, and on Windows it stays out of terminals, where Ctrl+C stops the running program. local-stt keeps none of it, in History or the log; text on your clipboard, with its formatting, is put back afterwards, but an image or file on it is not, and the selection passes through the clipboard, where a clipboard manager may see it.
 
 Every dictation is kept in a local history you can search and copy from. Click Select to tick the ones you no longer need (one, a whole day, or all of them) and delete them, or switch history off.
 
@@ -70,7 +70,7 @@ Every dictation is kept in a local history you can search and copy from. Click S
 
 **Network requirements.** The speech model downloads over HTTPS from `huggingface.co` and its `hf.co` CDN hosts (the download is redirected to one of them), the voice model for telling speakers apart in notes downloads from `github.com`, and the daily version check uses `pypi.org`. Allow these if a firewall or proxy filters traffic.
 
-**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `base`, `medium`, `large-v3`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it. Notes also need the voice model (`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`, from github.com); copy it into the same `models` folder the same way, or the other side of a call stays Others.
+**Offline or blocked.** If your network blocks the model download, run `local-stt fetch-model small` (or `base`, `medium`, `large-v3`, `large-v3-turbo`) on a connection that allows it, then copy the file it saves in the `models` folder of the data folder (see [Uninstall](#uninstall) for where that is) to the same place on the blocked computer. The app checks the file's checksum before it uses it. Notes also need the voice model (`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`, from github.com); copy it into the same `models` folder the same way, or the other side of a call stays Others.
 
 > [!IMPORTANT]
 > **uv is the only thing you install yourself.** You do not need Python: if your computer has none, uv downloads its own copy the first time. Everything else, the speech model and the microphone and Accessibility permissions, is set up inside the app on first run.
@@ -163,6 +163,8 @@ Open the **Notes** tab (or **New Note** in the menu bar or tray) when a call sta
 **Consent.** Recording other people is regulated: several US states and many countries need everyone's consent. local-stt shows a reminder the first time and gives you a line to paste in the meeting chat. This is not legal advice.
 
 - **Detect calls** (Settings > Notes, on by default): when Zoom, Microsoft Teams, Slack, Webex or FaceTime starts using your microphone, or a browser window shows Google Meet or Microsoft Teams, a small prompt appears at the bottom centre of the screen you are using: "<App> call detected", "Take notes on this call?", with **Start note** and a close button. It hides after 20 seconds unless the pointer rests on it, and shows once per call (a call that drops for about 15 seconds is the same call). It does not appear while a note is recording. Nothing is recorded until you click Start note. Turn the switch off to stop the check.
+- **Call ended**: while a note records, the same prompt asks "Call ended", "Stop note?" once the call app lets go of the microphone and the call side is quiet, or "All quiet", "Stop note?" after a minute with no sound on either side. **Stop note** stops it, **Keep recording** puts the prompt away. The note never stops on its own.
+- **Mute my mic** on the running note silences your side of the note while the call side keeps recording; click **Unmute** to come back. Nothing of the muted audio is kept.
 
 ## Insights
 
@@ -173,6 +175,7 @@ The **Insights** tab shows how dictation is going, kindly and privately:
 - **Workday streak**: days in a row with at least one dictation, Monday to Friday only. Weekends never count and never break it.
 - **Streak freezes**: you start with 5. A missed workday spends one by itself, and every 10 active workdays earns one more (10 at most). When none are left the streak starts again; your longest streak is kept.
 - **Words and speed**: words today, this week and in all, words per minute, and an estimate of the time saved against typing at 40 words a minute.
+- **Your year in words** (1 December to 31 January, for the year that is ending): words, dictations, active days, best month, best day, longest streak, time saved, your top app when App insights is on, and a bar for each month. Built from the daily counts Insights already keeps; nothing new is stored.
 - **This month**: words, active days, your best day, speed, time saved, and the change against last month.
 - **Every day**: a calendar of the last 26 weeks, one square per day, shaded by words.
 - **When you dictate**: words by hour of the day.
@@ -184,7 +187,7 @@ Insights keep totals only (counts per day, the 200 words you use most, words per
 
 ## Settings
 
-Open the app from the menu bar or tray icon.
+Open the app from the menu bar or tray icon. The same menu has **Copy Last Dictation** and **Paste Last Dictation**, which take your newest saved dictation from History (both are greyed out when History is off or empty).
 
 ![Settings, light and dark](https://raw.githubusercontent.com/mariadb-RupeshBiswas/local-stt/main/docs/screenshots/main-settings.png)
 
@@ -192,19 +195,24 @@ Open the app from the menu bar or tray icon.
 |---|---|---|
 | Push to talk | Hold to talk, release to paste. Any combo with at least one modifier | Fn + Shift (Mac), Ctrl + Alt (Windows) |
 | Hands-free | Press once to start listening, again to stop; can be turned off | Fn + Shift + Space (Mac), Ctrl + Alt + Space (Windows) |
+| Double-tap to keep listening | Tap push to talk twice within half a second to keep listening hands-free; tap it once more to stop | Off |
 | Edit selection | Hold and say how to rewrite the selected text; needs a summary model | Off |
 | Output language | English (translate) or keep the language you spoke; see [Languages](#languages) | English |
 | Spoken language | Auto-detect or a fixed language | Auto-detect |
 | Paste | Paste into the focused app, or only copy to the clipboard | Paste |
 | Smart formatting | Numbered lists from spoken markers, mixed freely ("first point ... point two ... number three"); removes "uh", "um" and "er"; fixes spacing. English output only | On |
-| Restore clipboard | Put your previous clipboard back after pasting | Off |
+| Spoken commands | Say "new line", "new paragraph" (also "next line", "line break", "skip a line", "start a new paragraph") or "scratch that" (removes the sentence, or the clause after a comma) while you dictate. Each must be its own clause. English output only; never applied to notes | On |
+| Say "press enter" to send | A dictation that ends with "press enter" or "send it" as its own sentence ("Thanks. Send it.") is pasted without those words, then Return is pressed once. Needs Paste on; English output only | Off |
+| Restore clipboard | Put your previous clipboard back 1.5 s after pasting, formatting (HTML) included | Off |
 | Replacements (Words) | "Heard -> write" pairs that fix names and terms Whisper keeps getting wrong; case-insensitive, whole words | Empty |
 | Vocabulary (Words) | Names and terms, one per line, given to Whisper as spelling hints | Empty |
 | Microphone | System default or a specific input | System default |
+| Use the built-in microphone | With System default, records from the computer's own microphone instead of a Bluetooth headset | Off |
 | Recording style | Pill, Waveform or Minimal | Pill |
 | Live transcription | Shows your words above the pill while you speak (the pasted text is the final, more accurate pass) | On |
 | Sounds | Short start and stop sounds | On |
 | History | Keep a local history of dictations | On |
+| Keep dictation history, Keep notes | Delete dictations or finished notes older than 1 year, 90, 30 or 7 days; a shorter choice says how many go and asks first | Forever |
 | Start at login | Launch quietly when you log in | Off |
 | Check for updates | Looks for a new version once a day; an update shows as a menu item and a banner, never a pop-up | On |
 | Troubleshooting log | Keeps app events (starts, errors, timings) on this computer, never your words, audio or keys | On |
@@ -224,6 +232,7 @@ local-stt checks your computer (memory, processor, graphics, free disk) and only
 | Whisper Small (default) | 181 MB | Everyday dictation on any modern laptop | 4 GB RAM |
 | Whisper Medium | 514 MB | Better accuracy, accents, noisy rooms | 8 GB RAM, plus a GPU the app can use (Apple Silicon, or Vulkan on Windows) or 8+ CPU threads |
 | Whisper Large v3 | 1.0 GB | Best accuracy | 16 GB RAM and Apple Silicon |
+| Whisper Large v3 Turbo | 547 MB | Faster than Large v3 with a small loss in accuracy; transcribes only, never translates, so it is never Recommended | 16 GB RAM and Apple Silicon |
 
 Run `local-stt doctor` to see your hardware and which models fit, right in the terminal.
 
@@ -244,13 +253,13 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 
 - **Indian and South Asian languages:** Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Assamese, Nepali, Sindhi, Sanskrit and Sinhala.
 - **Also:** English, Chinese, Spanish, French, German, Arabic, Japanese, Korean, Portuguese, Russian, Indonesian, Swahili and more. The full list is under Settings > **Spoken language**, which detects the language by itself unless you pick one.
-- **Every model speaks every language.** Whisper Base, Small, Medium and Large v3 all handle all 99; the larger models are more accurate, especially for languages with less training data.
+- **Every model speaks every language.** Whisper Base, Small, Medium, Large v3 and Large v3 Turbo all handle all 99; the larger models are more accurate, especially for languages with less training data.
 - **Translation goes into English only.** That is how Whisper is built.
 
 > [!NOTE]
 > **Translating to English can shorten what you said.** English output uses Whisper's built-in translation, which writes its own English version rather than every word, and can leave parts out, most of all in long dictations and with Whisper Small.
 > - For every word, set **Output language** to **Spoken language**.
-> - For better translations, pick Whisper Medium or Large v3 on the Model tab.
+> - For better translations, pick Whisper Medium or Large v3 on the Model tab. Large v3 Turbo is not trained to translate; with English output on, the Model tab marks it **Not for translation**.
 > - If a long translated dictation comes back short, try shorter pieces.
 
 
@@ -264,6 +273,7 @@ The files come from the Hugging Face repository of whisper.cpp's author. A CI ch
 - Meeting notes record what your computer plays only between New Note and Stop. Audio is never written to disk; notes are local files readable only by your user account.
 - Insights keep daily counts and your most used words, never sentences; Reset Insights deletes them.
 - History and settings are plain local files readable only by your user account. History can be switched off, cleared, or trimmed to the dictations you pick, at any time.
+- Settings are saved safely: a crash mid-save never leaves a broken file, from this version on, settings a newer version added are kept when this one saves, and the first save after an update keeps a copy of the old file as `config.json.bak-<version>` (the three newest), which you can copy back over `config.json` before going back to that version.
 - Releases are built in GitHub Actions, published with PyPI Trusted Publishing and carry build provenance attestations.
 
 See [SECURITY.md](https://github.com/mariadb-RupeshBiswas/local-stt/blob/main/SECURITY.md) to report a vulnerability privately.

@@ -37,7 +37,7 @@ pub async fn get_state(app: AppHandle, state: State<'_, Arc<Shared>>) -> Result<
         "notes": {
             "supported": notes_ok.is_ok(),
             "reason": notes_ok.err(),
-            "active": crate::notes::session::active(&app).map(|(id, started)| json!({ "id": id, "startedMs": started })),
+            "active": crate::notes::session::active(&app).map(|(id, started)| json!({ "id": id, "startedMs": started, "micMuted": crate::notes::session::mic_muted() })),
         },
         // macOS only: whether the shortcut and paste have the rights they need.
         "accessibility": cfg!(target_os = "macos").then(|| hotkey::accessibility_ok(false)),
@@ -147,6 +147,21 @@ pub async fn set_config(
         }
     }
     let saved = state.update_config(|c| *c = next.clone());
+    let keep_changed = (saved.history_keep_days, saved.notes_keep_days)
+        != (before.history_keep_days, before.notes_keep_days);
+    if keep_changed {
+        // The confirm said "deleted now", so a shorter choice applies without a restart.
+        let gone =
+            tauri::async_runtime::spawn_blocking(|| crate::config::run_retention(app::now_ms()))
+                .await
+                .map_err(|e| e.to_string())?;
+        if gone.0 > 0 {
+            let _ = tauri::Emitter::emit(&app, "history-changed", ());
+        }
+        if gone.1 > 0 {
+            let _ = tauri::Emitter::emit_to(&app, app::MAIN, "notes-changed", ());
+        }
+    }
     if saved.hotkey != before.hotkey {
         if let Some(hook) = lock(&state.hook).as_ref() {
             hook.set_combo(saved.hotkey.clone());
@@ -350,6 +365,24 @@ pub async fn get_history(query: Option<String>) -> Result<Vec<history::Entry>, S
             None => history::read_newest_first(&path, HISTORY_LIMIT),
         }
         .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// How many dictations or finished notes a keep-days choice would delete, asked before it is saved.
+#[tauri::command]
+pub async fn count_older_than(kind: String, days: u32) -> Result<usize, String> {
+    let Some(cutoff) = crate::config::retention_cutoff(app::now_ms(), days) else {
+        return Ok(0);
+    };
+    // Every note file is read, so this stays off the main thread.
+    tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
+        "history" => {
+            history::count_older_than(&paths::history_path(), cutoff).map_err(|e| e.to_string())
+        }
+        "notes" => Ok(crate::notes::count_older_than(cutoff)),
+        other => Err(format!("unknown kind: {other}")),
     })
     .await
     .map_err(|e| e.to_string())?
@@ -707,6 +740,12 @@ pub fn rename_speaker(
         .map_err(|e| format!("Could not rename: {e}"))?;
     let _ = tauri::Emitter::emit_to(&app, app::MAIN, "notes-changed", ());
     Ok(note)
+}
+
+/// Mutes or unmutes the user's microphone inside the running note; the call side keeps recording.
+#[tauri::command]
+pub fn set_note_mic_muted(app: AppHandle, muted: bool) -> Result<(), String> {
+    crate::notes::session::set_mic_muted(&app, muted)
 }
 
 /// Deletes the chosen notes, never the one recording, and returns how many went.

@@ -9,7 +9,8 @@ const HELP: &str = "local-stt: free, local push-to-talk speech-to-text
 USAGE:
   local-stt                      start the app (menu bar / tray)
   local-stt doctor               show your hardware and which models fit
-  local-stt fetch-model <id>     download a model: base, small, medium or large-v3
+  local-stt fetch-model <id>     download a model: base, small, medium, large-v3 or
+                                 large-v3-turbo
   local-stt demo                 a short tour with sample data (nothing is recorded or pasted)
   local-stt call-names           show the names and the speaker Zoom shows right now (for checking)
   local-stt calls                show which apps use the microphone and which count as a call
@@ -219,7 +220,7 @@ fn doctor() -> Result<(), String> {
             tags.push("Not supported");
         }
         println!(
-            "  {:<18} {:>5} MB  {}",
+            "  {:<22} {:>5} MB  {}",
             fit.label,
             fit.size_mb,
             tags.join(", ")
@@ -247,7 +248,8 @@ fn parse_model(id: Option<&str>) -> Result<models::ModelId, String> {
         Some("small") => Ok(models::ModelId::Small),
         Some("medium") => Ok(models::ModelId::Medium),
         Some("large-v3") => Ok(models::ModelId::LargeV3),
-        _ => Err("choose a model: base, small, medium or large-v3".into()),
+        Some("large-v3-turbo") => Ok(models::ModelId::LargeV3Turbo),
+        _ => Err("choose a model: base, small, medium, large-v3 or large-v3-turbo".into()),
     }
 }
 

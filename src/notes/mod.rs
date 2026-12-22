@@ -36,6 +36,9 @@ pub struct Segment {
 pub enum Status {
     Recording,
     Done,
+    /// A status a newer build wrote; the note stays readable and is never rewritten.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -519,6 +522,13 @@ fn update(
 ) -> std::io::Result<Note> {
     let _guard = files();
     let mut note = get_locked(id)?;
+    // Saving it would turn the newer build's status into "other" for good.
+    if note.status == Status::Other {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "this note was saved by a newer version of local-stt",
+        ));
+    }
     change(&mut note)?;
     if note.status == Status::Done {
         save(&note)?;
@@ -556,6 +566,39 @@ pub fn delete(ids: &HashSet<String>, recording: Option<&str>) -> std::io::Result
         }
         if gone {
             removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+// Finished notes only: one still recording, or from a newer build, is never aged out.
+fn expired_ids(cutoff_ms: u64) -> Vec<String> {
+    let mut ids = Vec::new();
+    for id in ids_with("json") {
+        let Ok(note) = get_locked(&id) else { continue };
+        let stamp = note.ended_ms.unwrap_or(note.started_ms);
+        if note.status == Status::Done && crate::config::is_expired(stamp, cutoff_ms) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// How many finished notes ended before the cutoff, for the confirmation before auto-delete is turned on.
+pub fn count_older_than(cutoff_ms: u64) -> usize {
+    let _guard = files();
+    expired_ids(cutoff_ms).len()
+}
+
+/// Deletes the finished notes that ended before the cutoff and returns how many went.
+pub fn purge_older_than(cutoff_ms: u64) -> std::io::Result<usize> {
+    let _guard = files();
+    let mut removed = 0;
+    for id in expired_ids(cutoff_ms) {
+        match std::fs::remove_file(saved_path(&id)) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(removed)
@@ -975,5 +1018,89 @@ mod tests {
         assert!(snippet("\u{130}stanbul trip", "trip")
             .unwrap()
             .contains("trip"));
+    }
+
+    #[test]
+    fn a_status_from_a_newer_build_loads_and_is_never_rewritten() {
+        let _g = sandbox();
+        let id = "00000000000000b1";
+        std::fs::create_dir_all(dir()).unwrap();
+        let mut note = header(id, 1_000);
+        note.status = Status::Done;
+        let mut json = serde_json::to_value(&note).unwrap();
+        json["status"] = "processing".into();
+        std::fs::write(saved_path(id), json.to_string()).unwrap();
+        assert_eq!(get(id).unwrap().status, Status::Other);
+        assert_eq!(list()[0].status, Status::Other);
+        assert!(rename(id, "New title").is_err());
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(saved_path(id)).unwrap()).unwrap();
+        assert_eq!(kept["status"], "processing");
+        assert_eq!(delete(&HashSet::from([id.to_string()]), None).unwrap(), 1);
+    }
+
+    #[test]
+    fn purge_removes_only_finished_notes_older_than_the_cutoff() {
+        let _g = sandbox();
+        std::fs::create_dir_all(dir()).unwrap();
+        let write = |id: &str, started: u64, ended: Option<u64>, status: Status| {
+            let mut n = header(id, started);
+            n.ended_ms = ended;
+            n.status = status;
+            std::fs::write(saved_path(id), serde_json::to_vec(&n).unwrap()).unwrap();
+        };
+        write("00000000000000c1", 100, Some(200), Status::Done);
+        write("00000000000000c2", 100, Some(900), Status::Done);
+        write("00000000000000c3", 100, None, Status::Done);
+        write("00000000000000c4", 100, Some(200), Status::Other);
+        begin(&header("00000000000000c5", 100)).unwrap();
+        assert_eq!(count_older_than(500), 2);
+        assert_eq!(purge_older_than(500).unwrap(), 2);
+        let mut left: Vec<String> = list().into_iter().map(|n| n.id).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["00000000000000c2", "00000000000000c4", "00000000000000c5"]
+        );
+    }
+
+    #[test]
+    fn retention_reads_keep_days_from_the_saved_file_and_zero_keeps_all() {
+        let _g = sandbox();
+        std::fs::create_dir_all(dir()).unwrap();
+        let day = crate::config::DAY_MS;
+        let now = 100 * day;
+        let line = |ts: u64| {
+            format!(
+                "{{\"ts_ms\":{ts},\"text\":\"t\",\"duration_ms\":1,\"model\":\"m\",\"ok\":true}}\n"
+            )
+        };
+        let history = crate::paths::history_path();
+        std::fs::write(&history, line(now - 9 * day) + &line(now - day)).unwrap();
+        for (id, ended) in [
+            ("00000000000000d1", now - 9 * day),
+            ("00000000000000d2", now - day),
+        ] {
+            let mut n = header(id, ended - 1);
+            n.ended_ms = Some(ended);
+            n.status = Status::Done;
+            std::fs::write(saved_path(id), serde_json::to_vec(&n).unwrap()).unwrap();
+        }
+        let config = crate::paths::config_path();
+        std::fs::write(&config, r#"{"history_keep_days":0,"notes_keep_days":0}"#).unwrap();
+        assert_eq!(
+            crate::config::run_retention(now),
+            (0, 0),
+            "0 keeps everything"
+        );
+        std::fs::write(&config, r#"{"history_keep_days":7,"notes_keep_days":7}"#).unwrap();
+        assert_eq!(crate::config::run_retention(now), (1, 1));
+        let left = crate::history::read_newest_first(&history, 10).unwrap();
+        assert_eq!(
+            left.iter().map(|e| e.ts_ms).collect::<Vec<_>>(),
+            [now - day]
+        );
+        let notes: Vec<String> = list().into_iter().map(|n| n.id).collect();
+        assert_eq!(notes, ["00000000000000d2"]);
     }
 }
