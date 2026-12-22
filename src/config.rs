@@ -47,6 +47,8 @@ pub struct Config {
     pub hotkey: Combo,
     /// Hands-free shortcut: press to start listening, press again to stop. None turns it off.
     pub toggle_hotkey: Option<Combo>,
+    /// Hold to rewrite the selected text by a spoken instruction; None (the default) turns it off.
+    pub edit_hotkey: Option<Combo>,
     pub translate: bool,
     pub language: String,
     pub paste: bool,
@@ -111,6 +113,7 @@ impl Default for Config {
         Config {
             hotkey: crate::hotkey::default_combo(),
             toggle_hotkey: Some(crate::hotkey::default_toggle_combo()),
+            edit_hotkey: None,
             translate: true,
             language: "auto".into(),
             paste: true,
@@ -254,6 +257,23 @@ pub fn clean_name(raw: &str) -> Result<Option<String>, String> {
     Ok(Some(name.to_string()))
 }
 
+/// The edit shortcut must be a valid combo that neither dictation shortcut already uses.
+pub fn edit_clash(cfg: &Config) -> Result<(), String> {
+    let Some(edit) = cfg.edit_hotkey.as_ref() else {
+        return Ok(());
+    };
+    crate::hotkey::validate(edit)?;
+    let taken = crate::hotkey::same(edit, &cfg.hotkey)
+        || cfg
+            .toggle_hotkey
+            .as_ref()
+            .is_some_and(|t| crate::hotkey::same(edit, t));
+    if taken {
+        return Err("Edit selection needs its own shortcut.".into());
+    }
+    Ok(())
+}
+
 pub fn load(path: &Path) -> Config {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -287,6 +307,10 @@ pub fn load(path: &Path) -> Config {
     if toggle_bad {
         let fallback = crate::hotkey::default_toggle_combo();
         cfg.toggle_hotkey = (!crate::hotkey::same(&fallback, &cfg.hotkey)).then_some(fallback);
+        repaired = true;
+    }
+    if edit_clash(&cfg).is_err() {
+        cfg.edit_hotkey = None;
         repaired = true;
     }
     if repaired {
@@ -565,6 +589,26 @@ mod tests {
         std::fs::write(&p, json.to_string()).unwrap();
         let c = load(&p);
         assert_ne!(c.toggle_hotkey.as_ref(), Some(&c.hotkey));
+    }
+    #[test]
+    fn edit_shortcut_is_off_by_default_and_a_clashing_one_is_dropped() {
+        assert_eq!(Config::default().edit_hotkey, None);
+        let p = tmp("edit-hk");
+        let hold = crate::hotkey::default_combo();
+        let json = serde_json::json!({ "edit_hotkey": hold, "paste": false });
+        std::fs::write(&p, json.to_string()).unwrap();
+        let c = load(&p);
+        assert_eq!(c.edit_hotkey, None, "same as push to talk");
+        assert!(!c.paste);
+        let mut own = hold.clone();
+        own.key = Some("E".into());
+        let json = serde_json::json!({ "edit_hotkey": own });
+        std::fs::write(&p, json.to_string()).unwrap();
+        assert_eq!(load(&p).edit_hotkey, Some(own));
+        let toggle = crate::hotkey::default_toggle_combo();
+        let json = serde_json::json!({ "edit_hotkey": toggle });
+        std::fs::write(&p, json.to_string()).unwrap();
+        assert_eq!(load(&p).edit_hotkey, None, "same as hands-free");
     }
     #[test]
     fn toggle_can_be_turned_off() {

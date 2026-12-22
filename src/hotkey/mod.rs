@@ -52,6 +52,9 @@ pub enum HotkeyEvent {
     Released,
     /// The hands-free combo went down: start listening, or stop if already listening.
     Toggle,
+    /// The edit-selection combo went down or up.
+    EditPressed,
+    EditReleased,
     Cancel,
     Captured(Combo),
 }
@@ -162,12 +165,14 @@ struct Peak {
     key: Option<String>,
 }
 
-// Push-to-talk and hands-free matchers plus one-shot capture mode, shared between the hook thread and `Hook`.
+// Push-to-talk, hands-free and edit matchers plus one-shot capture mode, shared between the hook thread and `Hook`.
 pub(crate) struct Core {
     matcher: Matcher,
     toggle: Option<Matcher>,
+    edit: Option<Matcher>,
     capture: Option<Peak>,
     escape_down: bool,
+    keys_up: bool,
 }
 
 impl Core {
@@ -175,8 +180,10 @@ impl Core {
         Core {
             matcher: Matcher::new(combo),
             toggle: None,
+            edit: None,
             capture: None,
             escape_down: false,
+            keys_up: true,
         }
     }
 
@@ -186,21 +193,29 @@ impl Core {
         if let Some(t) = self.toggle.as_mut() {
             t.reset();
         }
+        if let Some(e) = self.edit.as_mut() {
+            e.reset();
+        }
     }
 
-    /// The key that completes the hands-free combo (Space by default) must not also type into the
-    /// focused app; every other key, and that key without the exact modifiers, passes through.
+    /// The key that completes the hands-free or edit combo must not also type into the focused app
+    /// (it would replace the selection); every other key, and that key without the exact modifiers, passes through.
     fn swallows(&self, event_key: &str, modifiers: &BTreeSet<Modifier>) -> bool {
         if self.capture.is_some() {
             return false;
         }
-        self.toggle
-            .as_ref()
-            .is_some_and(|t| t.key.as_deref() == Some(event_key) && *modifiers == t.modifiers)
+        [self.toggle.as_ref(), self.edit.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|t| t.key.as_deref() == Some(event_key) && *modifiers == t.modifiers)
     }
 
     fn set_toggle(&mut self, combo: Option<Combo>) {
         self.toggle = combo.map(Matcher::new);
+    }
+
+    fn set_edit(&mut self, combo: Option<Combo>) {
+        self.edit = combo.map(Matcher::new);
     }
 
     #[cfg(test)]
@@ -208,8 +223,9 @@ impl Core {
         self.feed_all(state).into_iter().next()
     }
 
-    // The hands-free event goes first, so a push-to-talk hold that grows into it is converted, not ended.
+    // Hands-free and edit events go first, so a push-to-talk hold that grows into one is converted, not ended.
     fn feed_all(&mut self, state: &KeyState) -> Vec<HotkeyEvent> {
+        self.keys_up = state.modifiers.is_empty() && state.key.is_none();
         if self.capture.is_some() {
             return self.capture(state).into_iter().collect();
         }
@@ -217,6 +233,13 @@ impl Core {
         if let Some(t) = self.toggle.as_mut() {
             if t.update(state) == Some(HotkeyEvent::Pressed) {
                 events.push(HotkeyEvent::Toggle);
+            }
+        }
+        if let Some(e) = self.edit.as_mut() {
+            match e.update(state) {
+                Some(HotkeyEvent::Pressed) => events.push(HotkeyEvent::EditPressed),
+                Some(HotkeyEvent::Released) => events.push(HotkeyEvent::EditReleased),
+                _ => {}
             }
         }
         match self.matcher.update(state) {
@@ -298,6 +321,15 @@ impl Hook {
 
     pub fn set_toggle(&self, combo: Option<Combo>) {
         lock(&self.core).set_toggle(combo);
+    }
+
+    pub fn set_edit(&self, combo: Option<Combo>) {
+        lock(&self.core).set_edit(combo);
+    }
+
+    /// True when the last key event left no key or modifier down, so a synthetic Cmd+C goes out clean.
+    pub fn keys_up(&self) -> bool {
+        lock(&self.core).keys_up
     }
 }
 
@@ -550,6 +582,54 @@ mod dual_tests {
             c.feed_all(&st(FS, Some("Space"), false)),
             vec![HotkeyEvent::Released]
         );
+    }
+
+    const E: Option<&str> = Some("E");
+
+    fn edit_core() -> Core {
+        let mut c = core();
+        c.set_edit(Some(Combo {
+            modifiers: FS.to_vec(),
+            key: Some("E".into()),
+        }));
+        c
+    }
+
+    #[test]
+    fn a_hold_that_grows_into_the_edit_combo_says_edit_before_release() {
+        let mut c = edit_core();
+        assert_eq!(c.feed_all(&st(FS, None, false)), vec![HotkeyEvent::Pressed]);
+        assert_eq!(
+            c.feed_all(&st(FS, E, false)),
+            vec![HotkeyEvent::EditPressed, HotkeyEvent::Released]
+        );
+        assert_eq!(
+            c.feed_all(&st(FS, None, false)),
+            vec![HotkeyEvent::EditReleased],
+            "edit key up with the modifiers still down starts no new hold"
+        );
+        assert!(c.feed_all(&st(&[], None, false)).is_empty());
+        assert!(c.keys_up);
+    }
+
+    #[test]
+    fn the_edit_key_is_swallowed_only_with_its_modifiers() {
+        let c = edit_core();
+        let fs: BTreeSet<Modifier> = FS.iter().copied().collect();
+        assert!(c.swallows("E", &fs));
+        assert!(!c.swallows("E", &BTreeSet::new()));
+        assert!(c.swallows("Space", &fs), "hands-free key still held back");
+        let mut c = core();
+        c.set_edit(None);
+        assert!(!c.swallows("E", &fs));
+    }
+
+    #[test]
+    fn no_edit_combo_means_no_edit_events() {
+        let mut c = core();
+        c.feed_all(&st(FS, None, false));
+        assert_eq!(c.feed_all(&st(FS, E, false)), vec![HotkeyEvent::Released]);
+        assert!(!c.keys_up);
     }
 
     #[test]

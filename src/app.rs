@@ -41,6 +41,12 @@ pub enum Job {
         session: u64,
     },
     Load(PathBuf, ModelId),
+    /// An edit-selection instruction: a plain pass, no words list, nothing kept.
+    EditInstruction {
+        pcm: Vec<f32>,
+        opts: Opts,
+        reply: Sender<Result<String, String>>,
+    },
     Transcribe {
         pcm: Vec<f32>,
         opts: Opts,
@@ -82,6 +88,7 @@ pub enum Msg {
 pub enum Slot {
     Hold,
     Toggle,
+    Edit,
 }
 
 pub struct Shared {
@@ -747,6 +754,23 @@ fn follow_focus(app: &AppHandle) {
 }
 
 pub fn show_overlay(app: &AppHandle, state: &str, label: &str, started_at_ms: Option<u64>) {
+    // The model shows only while it is in use: listening and transcribing.
+    let model = matches!(state, "recording" | "notes" | "transcribing")
+        .then(|| *lock(&shared(app).active_model))
+        .flatten()
+        .map(|id| models::info(id).label);
+    show_pill(app, state, label, started_at_ms, model, true);
+}
+
+/// `show_overlay` with the model line given, and live text only when `live` allows it.
+pub(crate) fn show_pill(
+    app: &AppHandle,
+    state: &str,
+    label: &str,
+    started_at_ms: Option<u64>,
+    model: Option<&str>,
+    live: bool,
+) {
     let s = shared(app);
     let cfg = s.config();
     if !cfg.show_overlay && state != "positioning" {
@@ -762,22 +786,18 @@ pub fn show_overlay(app: &AppHandle, state: &str, label: &str, started_at_ms: Op
         place_overlay(app, &win);
     }
     let _ = app.emit("overlay-theme", theme_payload(&cfg));
-    // The model shows only while it is in use: listening and transcribing.
-    let model = matches!(state, "recording" | "notes" | "transcribing")
-        .then(|| *lock(&s.active_model))
-        .flatten()
-        .map(|id| models::info(id).label);
     let _ = app.emit(
         "overlay-state",
         json!({ "state": state, "label": label, "startedAtMs": started_at_ms, "model": model }),
     );
     let _ = win.show();
-    let live_wanted = cfg.live_transcription
+    let live_wanted = live
+        && cfg.live_transcription
         && matches!(state, "recording" | "transcribing")
         && previews_fit(app);
     if live_wanted {
-        if let Some(live) = app.get_webview_window(LIVE) {
-            let _ = live.show();
+        if let Some(popover) = app.get_webview_window(LIVE) {
+            let _ = popover.show();
         }
     } else {
         hide_live(app);
@@ -1003,6 +1023,7 @@ fn install_hook(app: &AppHandle) {
         Ok(hook) => {
             diag::log("keyboard hook started");
             hook.set_toggle(cfg.toggle_hotkey);
+            hook.set_edit(cfg.edit_hotkey);
             *lock(&s.hook) = Some(hook);
         }
         Err(e) => {
@@ -1033,25 +1054,30 @@ fn on_captured(app: &AppHandle, combo: hotkey::Combo) {
     }
     let slot = lock(&s.capture_slot).take().unwrap_or(Slot::Hold);
     let cfg = s.config();
-    let other = match slot {
-        Slot::Hold => cfg.toggle_hotkey.clone(),
-        Slot::Toggle => Some(cfg.hotkey.clone()),
+    let set = |c: &mut Config| match slot {
+        Slot::Hold => c.hotkey = combo.clone(),
+        Slot::Toggle => c.toggle_hotkey = Some(combo.clone()),
+        Slot::Edit => c.edit_hotkey = Some(combo.clone()),
     };
-    let checked = hotkey::validate(&combo).and_then(|()| match other {
-        Some(o) if hotkey::same(&o, &combo) => {
-            Err("That shortcut is already used for the other mode.".to_string())
+    let mut candidate = cfg.clone();
+    set(&mut candidate);
+    let checked = hotkey::validate(&combo).and_then(|()| {
+        let hold_is_toggle = candidate
+            .toggle_hotkey
+            .as_ref()
+            .is_some_and(|t| hotkey::same(t, &candidate.hotkey));
+        if hold_is_toggle || config::edit_clash(&candidate).is_err() {
+            return Err("That shortcut is already used for another mode.".to_string());
         }
-        _ => Ok(()),
+        Ok(())
     });
     match checked {
         Ok(()) => {
-            let cfg = s.update_config(|c| match slot {
-                Slot::Hold => c.hotkey = combo.clone(),
-                Slot::Toggle => c.toggle_hotkey = Some(combo.clone()),
-            });
+            let cfg = s.update_config(set);
             if let Some(hook) = lock(&s.hook).as_ref() {
                 hook.set_combo(cfg.hotkey.clone());
                 hook.set_toggle(cfg.toggle_hotkey.clone());
+                hook.set_edit(cfg.edit_hotkey.clone());
             }
             refresh_tray(app);
             emit_captured(app, slot, &cfg, None);
@@ -1064,11 +1090,13 @@ fn emit_captured(app: &AppHandle, slot: Slot, cfg: &Config, error: Option<String
     let combo = match slot {
         Slot::Hold => Some(cfg.hotkey.clone()),
         Slot::Toggle => cfg.toggle_hotkey.clone(),
+        Slot::Edit => cfg.edit_hotkey.clone(),
     };
     let display = combo.as_ref().map(hotkey::display);
     let slot_name = match slot {
         Slot::Hold => "hold",
         Slot::Toggle => "toggle",
+        Slot::Edit => "edit",
     };
     let _ = app.emit(
         "hotkey-captured",
@@ -1085,9 +1113,11 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
         let mut partial_in_flight = false;
         let mut last_partial_ms = 0u64;
         let mut last_follow_ms = 0u64;
+        let mut edit = crate::editvoice::Session::default();
         loop {
             let msg = rx.recv_timeout(Duration::from_millis(200));
             let now = now_ms();
+            edit.tick(&app, now);
             if crate::instance::take_show_request(&paths::data_dir()) {
                 show_main(&app);
             }
@@ -1152,17 +1182,40 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     let cfg = shared(&app).config();
                     emit_captured(&app, slot, &cfg, Some("Cancelled".to_string()));
                 }
+                Ok(Msg::Hotkey(HotkeyEvent::EditPressed)) => {
+                    // A push-to-talk hold that grows into the edit combo hands its microphone over.
+                    let held = if machine.is_recording() && !machine.is_hands_free() {
+                        machine.on(Input::Cancel, now);
+                        recorder.take()
+                    } else {
+                        None
+                    };
+                    edit.press(&app, held, machine.is_idle(), now);
+                    shared(&app)
+                        .dictating
+                        .store(edit.listening(), Ordering::SeqCst);
+                }
+                Ok(Msg::Hotkey(HotkeyEvent::EditReleased)) => {
+                    edit.release(&app);
+                    shared(&app).dictating.store(false, Ordering::SeqCst);
+                }
                 Ok(Msg::Hotkey(ev)) => {
                     let input = match ev {
                         HotkeyEvent::Pressed => Input::Pressed,
                         HotkeyEvent::Released => Input::Released,
                         HotkeyEvent::Toggle => Input::Toggle,
-                        HotkeyEvent::Cancel => Input::Cancel,
-                        HotkeyEvent::Captured(_) => continue,
+                        HotkeyEvent::Cancel => {
+                            edit.cancel(&app);
+                            Input::Cancel
+                        }
+                        HotkeyEvent::Captured(_)
+                        | HotkeyEvent::EditPressed
+                        | HotkeyEvent::EditReleased => continue,
                     };
                     // During the setup microphone test a press would open a second stream on the same device.
                     let starts = matches!(input, Input::Pressed | Input::Toggle);
-                    if starts && shared(&app).mic_check.load(Ordering::SeqCst) {
+                    let busy = shared(&app).mic_check.load(Ordering::SeqCst) || edit.active();
+                    if starts && busy {
                         continue;
                     }
                     let action = machine.on(input, now);
@@ -1400,7 +1453,7 @@ pub(crate) fn transcribe_opts(cfg: &Config) -> Opts {
     }
 }
 
-fn fail(app: &AppHandle, message: &str, sounds: bool) {
+pub(crate) fn fail(app: &AppHandle, message: &str, sounds: bool) {
     if sounds {
         sound::play(sound::Cue::Error);
     }
@@ -1709,6 +1762,13 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                                 .emit("model-done", json!({ "id": id, "ok": false, "error": e }));
                         }
                     }
+                }
+                Job::EditInstruction { pcm, opts, reply } => {
+                    let result = match engine.as_ref() {
+                        Some(e) => e.transcribe(&pcm, &opts),
+                        None => Err("No speech model loaded yet".to_string()),
+                    };
+                    let _ = reply.send(result);
                 }
                 Job::Partial { pcm, opts, session } => {
                     let skip = shared(&app).final_pending.load(Ordering::SeqCst);

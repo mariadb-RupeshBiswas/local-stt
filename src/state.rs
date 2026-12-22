@@ -57,6 +57,11 @@ impl Machine {
         Machine { phase: Phase::Idle }
     }
 
+    /// Neither recording nor waiting for a transcript.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.phase, Phase::Idle)
+    }
+
     pub fn is_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
     }
@@ -157,6 +162,18 @@ mod tests {
         assert_eq!(s.on(Input::Pressed, 0), Action::StartRecording);
         assert_eq!(s.on(Input::Released, 2_000), Action::StopAndTranscribe);
         assert_eq!(s.on(Input::TranscribeDone, 2_600), Action::Idle);
+    }
+
+    #[test]
+    fn idle_only_before_a_press_and_after_the_transcript() {
+        let mut s = Machine::new();
+        assert!(s.is_idle());
+        s.on(Input::Pressed, 0);
+        assert!(!s.is_idle());
+        s.on(Input::Released, 1_000);
+        assert!(!s.is_idle(), "still transcribing");
+        s.on(Input::TranscribeDone, 1_500);
+        assert!(s.is_idle());
     }
 
     #[test]

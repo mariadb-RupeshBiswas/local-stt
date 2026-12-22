@@ -45,6 +45,7 @@ pub async fn get_state(app: AppHandle, state: State<'_, Arc<Shared>>) -> Result<
         "shortcutClashes": hotkey::shortcut_clashes(&cfg.hotkey, cfg.toggle_hotkey.as_ref()),
         "demo": crate::demo::active(),
         "toggleDisplay": cfg.toggle_hotkey.as_ref().map(hotkey::display),
+        "editDisplay": cfg.edit_hotkey.as_ref().map(hotkey::display),
         "installed": crate::install::is_installed(),
         "update": lock(&state.update).clone(),
         "activeModel": *lock(&state.active_model),
@@ -90,6 +91,7 @@ pub fn merge_patch(current: &Config, patch: &Value) -> Result<Config, String> {
             return Err("Push to talk and hands-free need different shortcuts.".into());
         }
     }
+    crate::config::edit_clash(&next)?;
     if !valid_language(&next.language) {
         return Err(format!("unknown language code: {}", next.language));
     }
@@ -156,6 +158,11 @@ pub async fn set_config(
         }
         app::refresh_tray(&app);
     }
+    if saved.edit_hotkey != before.edit_hotkey {
+        if let Some(hook) = lock(&state.hook).as_ref() {
+            hook.set_edit(saved.edit_hotkey.clone());
+        }
+    }
     if saved.theme != before.theme || saved.show_overlay != before.show_overlay {
         app::overlay_theme_changed(&app);
     }
@@ -173,6 +180,7 @@ pub fn start_hotkey_capture(
     let slot = match slot.as_deref() {
         None | Some("hold") => Slot::Hold,
         Some("toggle") => Slot::Toggle,
+        Some("edit") => Slot::Edit,
         Some(other) => return Err(format!("unknown shortcut slot: {other}")),
     };
     match lock(&state.hook).as_ref() {
@@ -851,6 +859,23 @@ mod tests {
     fn hands_free_can_be_turned_off() {
         let next = merge_patch(&Config::default(), &json!({ "toggle_hotkey": null })).unwrap();
         assert_eq!(next.toggle_hotkey, None);
+    }
+
+    #[test]
+    fn edit_shortcut_must_differ_from_both_dictation_shortcuts() {
+        let base = Config::default();
+        assert!(merge_patch(&base, &json!({ "edit_hotkey": base.hotkey })).is_err());
+        assert!(merge_patch(&base, &json!({ "edit_hotkey": base.toggle_hotkey })).is_err());
+        let mut own = base.hotkey.clone();
+        own.key = Some("E".into());
+        let next = merge_patch(&base, &json!({ "edit_hotkey": own })).unwrap();
+        assert_eq!(next.edit_hotkey, Some(own.clone()));
+        assert!(
+            merge_patch(&next, &json!({ "toggle_hotkey": own })).is_err(),
+            "hands-free cannot take the edit shortcut either"
+        );
+        let off = merge_patch(&next, &json!({ "edit_hotkey": null })).unwrap();
+        assert_eq!(off.edit_hotkey, None);
     }
 
     #[test]

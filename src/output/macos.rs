@@ -1,4 +1,4 @@
-//! macOS Cmd+V via CGEventPost.
+//! macOS Cmd+V and Cmd+C via CGEventPost.
 
 use std::ffi::c_void;
 
@@ -9,6 +9,7 @@ const COMBINED_SESSION_STATE: i32 = 0; // kCGEventSourceStateCombinedSessionStat
 const HID_EVENT_TAP: u32 = 0; // kCGHIDEventTap
 const COMMAND_MASK: u64 = 0x0010_0000; // kCGEventFlagMaskCommand (NX_COMMANDMASK)
 const KEY_V: u16 = 9; // kVK_ANSI_V
+const KEY_C: u16 = 8; // kVK_ANSI_C
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -52,9 +53,9 @@ fn new_source() -> Option<Cf> {
     Cf::new(unsafe { CGEventSourceCreate(COMBINED_SESSION_STATE) })
 }
 
-fn key_event(source: &Cf, key_down: bool) -> Option<Cf> {
+fn key_event(source: &Cf, key: u16, key_down: bool) -> Option<Cf> {
     // SAFETY: source is a live CGEventSource; returns an owned event or null.
-    let event = Cf::new(unsafe { CGEventCreateKeyboardEvent(source.0, KEY_V, key_down) })?;
+    let event = Cf::new(unsafe { CGEventCreateKeyboardEvent(source.0, key, key_down) })?;
     // SAFETY: event is a live CGEvent.
     unsafe { CGEventSetFlags(event.0, COMMAND_MASK) };
     Some(event)
@@ -65,13 +66,21 @@ fn post(event: &Cf) {
     unsafe { CGEventPost(HID_EVENT_TAP, event.0) }
 }
 
-pub fn send_paste() -> Result<(), String> {
+fn send_command(key: u16) -> Result<(), String> {
     let source = new_source().ok_or("could not create a keyboard event source")?;
-    let down = key_event(&source, true).ok_or("could not create the V key-down event")?;
-    let up = key_event(&source, false).ok_or("could not create the V key-up event")?;
+    let down = key_event(&source, key, true).ok_or("could not create the key-down event")?;
+    let up = key_event(&source, key, false).ok_or("could not create the key-up event")?;
     post(&down);
     post(&up);
     Ok(())
+}
+
+pub fn send_paste() -> Result<(), String> {
+    send_command(KEY_V)
+}
+
+pub fn send_copy() -> Result<(), String> {
+    send_command(KEY_C)
 }
 
 #[cfg(test)]
@@ -82,7 +91,9 @@ mod tests {
     #[test]
     fn paste_events_build_without_posting() {
         let source = new_source().expect("event source");
-        assert!(key_event(&source, true).is_some());
-        assert!(key_event(&source, false).is_some());
+        for key in [KEY_V, KEY_C] {
+            assert!(key_event(&source, key, true).is_some());
+            assert!(key_event(&source, key, false).is_some());
+        }
     }
 }

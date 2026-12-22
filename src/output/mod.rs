@@ -1,4 +1,4 @@
-//! Synthetic paste keystroke, and on Windows letting go of a console window the app does not need.
+//! Synthetic paste and copy keystrokes, and on Windows letting go of a console window the app does not need.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -49,6 +49,18 @@ pub fn send_paste() -> Result<(), PasteError> {
     #[cfg(not(any(target_os = "macos", windows)))]
     Err(PasteError::Failed(
         "paste is only supported on macOS and Windows".to_string(),
+    ))
+}
+
+/// Cmd+C / Ctrl+C to the focused app, to read its selection.
+pub fn send_copy() -> Result<(), PasteError> {
+    #[cfg(target_os = "macos")]
+    return macos::send_copy().map_err(PasteError::Failed);
+    #[cfg(windows)]
+    return windows::send_copy();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Err(PasteError::Failed(
+        "copy is only supported on macOS and Windows".to_string(),
     ))
 }
 

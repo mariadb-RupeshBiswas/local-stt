@@ -13,7 +13,11 @@ const LLM_STOPPED: &str = "stopped";
 const STOPPED_MESSAGE: &str = "Summary stopped.";
 
 // The abort flag is cleared under the slot's lock, so a stop can never hit the summary after the one it meant.
-fn claim_slot(slot: &Mutex<Option<String>>, note_id: &str, reset_abort: &dyn Fn()) -> bool {
+pub(crate) fn claim_slot(
+    slot: &Mutex<Option<String>>,
+    note_id: &str,
+    reset_abort: &dyn Fn(),
+) -> bool {
     let mut busy = lock(slot);
     if busy.is_some() {
         return false;
@@ -142,7 +146,7 @@ pub fn start_summarize(app: AppHandle, note_id: String) -> Result<(), String> {
 }
 
 // Re-checks the pinned checksum once per run, so a damaged or swapped file is never parsed.
-fn verify_once(model: SummaryModelId, path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn verify_once(model: SummaryModelId, path: &std::path::Path) -> Result<(), String> {
     static VERIFIED: std::sync::Mutex<Vec<SummaryModelId>> = std::sync::Mutex::new(Vec::new());
     let mut done = lock(&VERIFIED);
     if done.contains(&model) {
