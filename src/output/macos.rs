@@ -74,6 +74,26 @@ pub fn send_paste() -> Result<(), String> {
     Ok(())
 }
 
+const KEY_RETURN: u16 = 0x24; // kVK_Return
+
+fn return_event(source: &Cf, key_down: bool) -> Option<Cf> {
+    // SAFETY: source is a live CGEventSource; returns an owned event or null.
+    let event = Cf::new(unsafe { CGEventCreateKeyboardEvent(source.0, KEY_RETURN, key_down) })?;
+    // Zero flags: a modifier still held would turn Return into Cmd+Return or Shift+Return.
+    // SAFETY: event is a live CGEvent.
+    unsafe { CGEventSetFlags(event.0, 0) };
+    Some(event)
+}
+
+pub fn send_enter() -> Result<(), String> {
+    let source = new_source().ok_or("could not create a keyboard event source")?;
+    let down = return_event(&source, true).ok_or("could not create the Return key-down event")?;
+    let up = return_event(&source, false).ok_or("could not create the Return key-up event")?;
+    post(&down);
+    post(&up);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +104,12 @@ mod tests {
         let source = new_source().expect("event source");
         assert!(key_event(&source, true).is_some());
         assert!(key_event(&source, false).is_some());
+    }
+
+    #[test]
+    fn return_events_build_without_posting() {
+        let source = new_source().expect("event source");
+        assert!(return_event(&source, true).is_some());
+        assert!(return_event(&source, false).is_some());
     }
 }

@@ -1401,6 +1401,23 @@ for (const how of ["visibilitychange", "pagehide"]) {
   await page.waitForTimeout(250);
   check("Smart formatting toggle sends smart_format false", (await cfg()).includes('set_config:{"smart_format":false}') && (await smart.getAttribute("aria-checked")) === "false", await cfg());
 
+  const spokenSw = page.getByRole("switch", { name: "Spoken commands" });
+  const sendSw = page.getByRole("switch", { name: 'Say "press enter" to send' });
+  check("Spoken commands and press enter sit right after Smart formatting", titles.indexOf("Spoken commands") === titles.indexOf("Smart formatting") + 1 && titles.indexOf('Say "press enter" to send') === titles.indexOf("Smart formatting") + 2, titles);
+  check("Spoken commands copy", (await descOf("Spoken commands")) === 'Say "new line", "new paragraph" or "scratch that" while you dictate. English output only; notes are never edited.');
+  check("press enter copy", (await descOf('Say "press enter" to send')) === 'End with "press enter" or "send it" to paste and then press Return once. English output only.');
+  check("Spoken commands starts on, press enter starts off", (await spokenSw.getAttribute("aria-checked")) === "true" && (await sendSw.getAttribute("aria-checked")) === "false" && (await sendSw.isEnabled()));
+  await spokenSw.click();
+  await sendSw.click();
+  await page.waitForTimeout(250);
+  check("both switches save through set_config", (await cfg()).includes('set_config:{"spoken_commands":false}') && (await cfg()).includes('set_config:{"press_enter_to_send":true}') && (await sendSw.getAttribute("aria-checked")) === "true", await cfg());
+  await page.getByRole("switch", { name: "Paste into the focused app" }).click();
+  await page.waitForTimeout(250);
+  check("press enter is disabled while paste is off", !(await sendSw.isEnabled()));
+  await page.getByRole("switch", { name: "Paste into the focused app" }).click();
+  await page.waitForTimeout(250);
+  check("press enter is enabled again with paste on", await sendSw.isEnabled());
+
   const live = page.getByRole("switch", { name: "Live transcription" });
   const overlay = page.getByRole("switch", { name: "Show overlay" });
   check("Live transcription sits right after Show overlay", titles.indexOf("Live transcription") === titles.indexOf("Show overlay") + 1, titles);

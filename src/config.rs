@@ -52,6 +52,10 @@ pub struct Config {
     pub paste: bool,
     /// Tidy the transcript before pasting: spoken lists, fillers, spacing.
     pub smart_format: bool,
+    /// Spoken "new line", "new paragraph" and "scratch that" edit a dictation (English output only).
+    pub spoken_commands: bool,
+    /// A dictation ending in "press enter" or "send it" is pasted, then Return is pressed once.
+    pub press_enter_to_send: bool,
     pub restore_clipboard: bool,
     pub microphone: Option<String>,
     pub theme: Theme,
@@ -121,6 +125,8 @@ impl Default for Config {
             language: "auto".into(),
             paste: true,
             smart_format: true,
+            spoken_commands: true,
+            press_enter_to_send: false,
             restore_clipboard: false,
             microphone: None,
             theme: Theme::Pill,

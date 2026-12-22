@@ -78,6 +78,27 @@ extern "C" void * lstt_load(const char * path, int use_gpu) {
     }
 }
 
+// whisper.cpp decodes one 30 s window at a time without timestamps, so a window edge inside speech drops or garbles it.
+static const int LSTT_WINDOW = 16000 * 30;
+static const int LSTT_SEARCH = 16000 * 6;
+static const int LSTT_FRAME = 800;
+
+// Length of the next piece: the whole clip when it fits a window, else up to the quietest 50 ms frame in the window's last 6 s.
+extern "C" int lstt_piece_len(const float * pcm, int n) {
+    if (n <= LSTT_WINDOW) return n;
+    int best = LSTT_WINDOW;
+    float best_energy = -1.0f;
+    for (int at = LSTT_WINDOW - LSTT_SEARCH; at + LSTT_FRAME <= LSTT_WINDOW; at += LSTT_FRAME / 2) {
+        float energy = 0.0f;
+        for (int i = at; i < at + LSTT_FRAME; i++) energy += pcm[i] * pcm[i];
+        if (best_energy < 0.0f || energy < best_energy) {
+            best_energy = energy;
+            best = at + LSTT_FRAME / 2;
+        }
+    }
+    return best;
+}
+
 extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int translate, const char * lang, int threads, int abortable, const char * prompt, char * out, int out_len) {
     if (!ctx || !out || out_len <= 0) return -1;
     out[0] = '\0';
@@ -115,23 +136,28 @@ extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int transla
             p.abort_callback = lstt_should_abort;
             p.abort_callback_user_data = nullptr;
         }
-        if (whisper_full(wc, p, pcm, n) != 0) return abortable && g_abort.load() ? -5 : -2;
-        const char * out_lang = translate ? "en" : whisper_lang_str(whisper_full_lang_id(wc));
-        const bool spaceless = lstt_spaceless(out_lang);
-        int segs = whisper_full_n_segments(wc);
         size_t used = 0;
-        for (int i = 0; i < segs; i++) {
-            const char * t = whisper_full_get_segment_text(wc, i);
-            if (!t) continue;
-            size_t len = std::strlen(t);
-            // Segments do not always carry a leading space; without one, words fuse ("hereSo").
-            if (!spaceless && used > 0 && len > 0 && out[used - 1] != ' ' && t[0] != ' ') {
-                if (used + 2 > static_cast<size_t>(out_len)) return -3;
-                out[used++] = ' ';
+        for (int offset = 0; offset < n;) {
+            const int len = lstt_piece_len(pcm + offset, n - offset);
+            if (offset > 0 && abortable && g_abort.load()) return -5;
+            if (whisper_full(wc, p, pcm + offset, len) != 0) return abortable && g_abort.load() ? -5 : -2;
+            offset += len;
+            const char * out_lang = translate ? "en" : whisper_lang_str(whisper_full_lang_id(wc));
+            const bool spaceless = lstt_spaceless(out_lang);
+            int segs = whisper_full_n_segments(wc);
+            for (int i = 0; i < segs; i++) {
+                const char * t = whisper_full_get_segment_text(wc, i);
+                if (!t) continue;
+                size_t seg_len = std::strlen(t);
+                // Segments do not always carry a leading space; without one, words fuse ("hereSo").
+                if (!spaceless && used > 0 && seg_len > 0 && out[used - 1] != ' ' && t[0] != ' ') {
+                    if (used + 2 > static_cast<size_t>(out_len)) return -3;
+                    out[used++] = ' ';
+                }
+                if (used + seg_len + 1 > static_cast<size_t>(out_len)) return -3;
+                std::memcpy(out + used, t, seg_len);
+                used += seg_len;
             }
-            if (used + len + 1 > static_cast<size_t>(out_len)) return -3;
-            std::memcpy(out + used, t, len);
-            used += len;
         }
         out[used] = '\0';
         return 0;

@@ -201,6 +201,19 @@ fn transcribe_raw(
     }
 }
 
+// The shim clamps by tokens; this keeps whole entries within the same character budget the words list is built with.
+fn cap_hint(hint: &str) -> &str {
+    let max = crate::format::MAX_PROMPT_CHARS;
+    let Some((end, _)) = hint.char_indices().nth(max) else {
+        return hint;
+    };
+    let head = &hint[..end];
+    match head.rfind(", ") {
+        Some(cut) => &head[..cut],
+        None => head,
+    }
+}
+
 // Whisper emits these for non-speech; strip them so silence pastes nothing.
 const NOISE_WORDS: [&str; 8] = [
     "silence",
@@ -292,7 +305,7 @@ impl Engine {
             .map_err(|_| "language contains a NUL byte".to_string())?;
         let threads = i32::try_from(opts.threads).unwrap_or(i32::MAX);
         // A hint that cannot be passed (a NUL byte) is skipped; the words list is cleaned before it gets here.
-        let hint = hint.and_then(|h| CString::new(h).ok());
+        let hint = hint.and_then(|h| CString::new(cap_hint(h)).ok());
         transcribe_raw(
             self.ctx,
             pcm_16k,
@@ -496,8 +509,63 @@ impl Drop for Llm {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, load_falling_back};
+    use super::{cap_hint, clean, load_falling_back};
     use std::cell::RefCell;
+    use std::ffi::c_int;
+
+    extern "C" {
+        fn lstt_piece_len(pcm: *const f32, n: c_int) -> c_int;
+    }
+
+    fn piece_len(pcm: &[f32]) -> usize {
+        // SAFETY: pcm is valid for the n samples passed; the shim only reads it.
+        unsafe { lstt_piece_len(pcm.as_ptr(), pcm.len() as c_int) as usize }
+    }
+
+    const SEC: usize = 16_000;
+
+    #[test]
+    fn a_clip_within_one_window_is_one_piece() {
+        assert_eq!(piece_len(&vec![0.3; 30 * SEC]), 30 * SEC);
+        assert_eq!(piece_len(&vec![0.3; 5 * SEC]), 5 * SEC);
+    }
+
+    #[test]
+    fn a_long_clip_is_cut_at_its_quietest_moment_before_the_window_edge() {
+        let mut pcm = vec![0.3f32; 45 * SEC];
+        for s in &mut pcm[27 * SEC..27 * SEC + SEC / 4] {
+            *s = 0.0;
+        }
+        let cut = piece_len(&pcm);
+        assert!(
+            (27 * SEC..=27 * SEC + SEC / 4).contains(&cut),
+            "cut at {cut} samples"
+        );
+    }
+
+    #[test]
+    fn a_long_clip_with_no_pause_is_cut_inside_the_last_six_seconds() {
+        let cut = piece_len(&vec![0.3; 50 * SEC]);
+        assert!((24 * SEC..=30 * SEC).contains(&cut), "cut at {cut} samples");
+    }
+
+    #[test]
+    fn a_long_hint_keeps_whole_entries_within_the_budget() {
+        let many: Vec<String> = (0..200).map(|i| format!("term{i}")).collect();
+        let hint = many.join(", ");
+        let capped = cap_hint(&hint);
+        assert!(capped.chars().count() <= crate::format::MAX_PROMPT_CHARS);
+        assert!(capped.starts_with("term0, term1,"));
+        assert!(hint.starts_with(capped) && hint[capped.len()..].starts_with(", term"));
+        assert_eq!(cap_hint("Priya, Orchid"), "Priya, Orchid");
+        let one_huge = "x".repeat(2000);
+        assert_eq!(
+            cap_hint(&one_huge).chars().count(),
+            crate::format::MAX_PROMPT_CHARS
+        );
+        let wide = "\u{e9}".repeat(2000);
+        assert!(wide.starts_with(cap_hint(&wide)));
+    }
 
     #[test]
     fn a_gpu_that_cannot_load_falls_back_to_the_cpu() {

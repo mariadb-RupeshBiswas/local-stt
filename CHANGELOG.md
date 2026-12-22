@@ -21,6 +21,20 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A note saved by a newer version (with a status this one does not know) now loads and lists instead of being skipped, and is never rewritten.
+- Spoken commands (Settings, on by default): say "new line" or "new paragraph" for a break, and
+  "scratch that" to drop the sentence (or the clause after a comma) before it. A command counts
+  only as its own clause, so "add a new line of products" stays text. English output only; notes
+  are never edited.
+- Say "press enter" to send (Settings, off by default): a dictation that ends with "press enter" or
+  "send it" as its own sentence is pasted without those words, then Return is pressed once. After a
+  comma or a list number it stays text, and nothing is pressed when the paste did not happen.
+
+### Changed
+
+- Dictations over 30 seconds are transcribed in pieces cut at their quietest moment in the last 6
+  seconds of each 30-second window, so a window edge no longer falls mid-word and drops speech.
+- The prompt-echo check also drops whole Words list entries said in list order with gaps
+  ("Kubernetes, Orchid") or looped ("Orchid, Orchid, Orchid"). Dictating one entry is still kept.
 
 ## [0.16.0] - 2026-12-21
 

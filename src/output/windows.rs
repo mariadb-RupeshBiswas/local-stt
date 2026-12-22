@@ -153,6 +153,29 @@ pub fn detach_own_console() {
     }
 }
 
+fn enter_sequence() -> [INPUT; 2] {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
+    [key(VK_RETURN, false), key(VK_RETURN, true)]
+}
+
+pub fn send_enter() -> Result<(), PasteError> {
+    // SAFETY: returns a pseudo-handle for this process that needs no closing.
+    let ours = token_elevation(unsafe { GetCurrentProcess() });
+    if uipi_blocks(ours, foreground_elevation()) {
+        return Err(PasteError::ElevatedTarget);
+    }
+    let inputs = enter_sequence();
+    let sent = send(&inputs);
+    if sent as usize == inputs.len() {
+        return Ok(());
+    }
+    Err(PasteError::Failed(format!(
+        "SendInput accepted {sent} of {} events: {}",
+        inputs.len(),
+        std::io::Error::last_os_error()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +205,19 @@ mod tests {
                 (VK_CONTROL, true)
             ]
         );
+    }
+
+    #[test]
+    fn enter_sequence_is_return_down_then_up() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
+        let keys: Vec<(u16, bool)> = enter_sequence()
+            .iter()
+            .map(|i| {
+                // SAFETY: every INPUT here was built as a keyboard event, so the ki arm is the live one.
+                let ki = unsafe { i.Anonymous.ki };
+                (ki.wVk, ki.dwFlags & KEYEVENTF_KEYUP != 0)
+            })
+            .collect();
+        assert_eq!(keys, vec![(VK_RETURN, false), (VK_RETURN, true)]);
     }
 }

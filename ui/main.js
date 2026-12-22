@@ -3082,6 +3082,17 @@
       var outputCard = card([
         pasteRow(),
         smartFormatRow(),
+        settingRow("Spoken commands", "Say \"new line\", \"new paragraph\" or \"scratch that\" while you dictate. English output only; notes are never edited.", addSync(toggle({
+          label: "Spoken commands",
+          value: function () { return cfg().spoken_commands !== false; },
+          onChange: function (v) { patchConfig({ spoken_commands: v }); }
+        }))),
+        settingRow("Say \"press enter\" to send", "End with \"press enter\" or \"send it\" to paste and then press Return once. English output only.", addSync(toggle({
+          label: "Say \"press enter\" to send",
+          value: function () { return cfg().press_enter_to_send === true; },
+          disabled: function () { return !cfg().paste; },
+          onChange: function (v) { patchConfig({ press_enter_to_send: v }); }
+        }))),
         settingRow("Restore clipboard", "Put back what you had copied before, after pasting.", addSync(toggle({
           label: "Restore clipboard",
           value: function () { return cfg().restore_clipboard; },
