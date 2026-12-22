@@ -446,7 +446,7 @@
         edit_hotkey: edit,
         double_tap_hands_free: params.get("dtap") === "on",
         smart_format: true, live_transcription: true, check_updates: true, skip_update: null, diagnostic_log: true, notes_consent_seen: params.get("consent") === "seen",
-        translate: true, language: "auto", paste: true, restore_clipboard: false, spoken_commands: true, press_enter_to_send: false,
+        translate: true, language: "auto", paste: true, restore_clipboard: false, spoken_commands: true, press_enter_to_send: false, learn_from_fixes: params.get("learn") !== "off",
         microphone: null, theme: "pill", show_overlay: true, overlay_pos: null, sounds: true,
         save_history: params.get("hist") !== "off", word_insights: true, app_insights: params.get("apps") !== "off", learn_my_voice: true, autostart: false, model: "small",
         setup_done: !onboarding, user_name: params.get("name") || null,
@@ -628,6 +628,10 @@
         if (next.edit_hotkey && [next.hotkey, next.toggle_hotkey].some(function (c) { return c && comboText(c) === comboText(next.edit_hotkey); })) throw "Edit selection needs its own shortcut.";
         data.config = next;
         if (a.patch.save_history === false) data.history = []; // the app deletes the file when history goes off
+        if (a.patch.learn_from_fixes === false) {
+          data.learned = []; // the app deletes what it learned and repaints the list
+          setTimeout(function () { bus.emit("words-learned", null); }, 0);
+        }
         // like the app: a keep-days change deletes what is older at once
         if (a.patch.history_keep_days) {
           data.history = data.history.filter(function (e) { return e.ts_ms >= keepCutoff(a.patch.history_keep_days); });
@@ -650,6 +654,20 @@
       request_screen_access: function () {
         window.__cfg.push("request_screen_access");
         return false;
+      },
+      // ?learned=1 seeds two learned fixes, one holding markup that must stay text; ?learned=fail fails the read; off clears them, like the app
+      learned_words: function () {
+        if (params.get("learned") === "fail") throw "the learned words file could not be read";
+        if (data.learned === undefined) {
+          data.learned = params.get("learned") === "1" ? [{ from: "cooper netties", to: "Kubernetes" }, { from: "<b>pria</b>", to: "Priya" }] : [];
+        }
+        if (data.config.learn_from_fixes === false) data.learned = [];
+        return data.learned.slice();
+      },
+      forget_learned_word: function (a) {
+        window.__calls.push("forget_learned_word:" + JSON.stringify(a));
+        data.learned = (data.learned || []).filter(function (r) { return !(r.from === a.from && r.to === a.to); });
+        return data.learned.slice();
       },
       check_for_updates: function () {
         window.__cfg.push("check_for_updates");

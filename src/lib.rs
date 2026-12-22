@@ -21,6 +21,7 @@ pub mod hwprobe;
 pub mod insights;
 pub mod install;
 pub mod instance;
+pub mod learn;
 pub mod localtime;
 pub mod meeting;
 pub mod models;

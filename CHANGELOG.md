@@ -6,6 +6,20 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Learn from my fixes (Settings > Words, on by default): after a dictation is pasted, local-stt
+  watches that text box for up to 90 seconds. When you fix a word it misheard, such as "cooper
+  netties" to "Kubernetes", twice, it learns the fix and writes it right from then on. Sound-alike
+  everyday words ("their" and "there"), wording changes and endings are never learned. English
+  output only. Learned fixes are listed under the
+  Words settings with Forget, and fixing what a learned rule wrote takes it back; neither is
+  learned again. Your own replacements always win, and one everyday word ("right") is never
+  rewritten everywhere. Read only: nothing is typed, password fields and terminals are never read,
+  very long documents are dropped, and only the word pair is kept. Turning it off deletes what it
+  learned. It works where an app shows its text box to Accessibility, as native apps do; browsers
+  and Electron apps vary, and an app that keeps its text hidden is skipped.
+
 ## [0.17.0] - 2026-12-22
 
 ### Added

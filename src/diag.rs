@@ -534,6 +534,10 @@ fn settings_json(cfg: &Config) -> String {
             Value::from(cfg.word_replacements.len()),
         );
         map.insert("vocabulary".into(), Value::from(cfg.vocabulary.len()));
+        map.insert(
+            "learned_words".into(),
+            Value::from(crate::learn::learned_rules().len()),
+        );
         // The saved pill position names a screen, and a screen can be "Jane's iPad".
         if cfg.overlay_pos.is_some() {
             map.insert("overlay_pos".into(), Value::String("saved".into()));

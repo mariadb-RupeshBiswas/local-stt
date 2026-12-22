@@ -23,6 +23,8 @@
     "allow-get-history",
     "allow-clear-history",
     "allow-delete-history",
+    "allow-learned-words",
+    "allow-forget-learned-word",
     "allow-count-older-than",
     "allow-get-insights",
     "allow-reset-insights",

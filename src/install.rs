@@ -347,6 +347,8 @@ fn finish_pending_in(data: &Path) {
             "insights.json.tmp",
             "voice.json",
             "voice.json.tmp",
+            "learned.json",
+            "learned.json.tmp",
         ] {
             let _ = std::fs::remove_file(data.join(name));
         }
@@ -1164,6 +1166,7 @@ mod tests {
             "insights.json",
             "insights.json.tmp",
             "voice.json",
+            "learned.json",
             PENDING,
         ] {
             std::fs::write(d.join(f), "clean").unwrap();

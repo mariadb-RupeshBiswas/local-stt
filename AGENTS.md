@@ -57,6 +57,7 @@ stderr in the terminal). `LOCAL_STT_REPLACES` is set by an update on the new cop
 | `src/insights/`, `src/localtime/` | Insights: workday streak and freezes (pure), word counts and part-of-speech tagger, `insights.json`; local date and hour from the OS |
 | `src/meeting/` | Call detection: who holds the microphone (Core Audio on Mac, ConsentStore on Windows), which apps and browser pages count as calls, the once-per-call detector, the toast window (`toast.rs`, `ui/toast.js`) |
 | `src/focus/` | The focused window's centre, so the pill shows on that screen |
+| `src/learn/` | Learn from my fixes: word diff of the box after a paste (pure), learning rules and `learned.json`, the watch loop, the read-only text box readers (`macos.rs` Accessibility, `windows.rs` UI Automation) |
 | `src/diag.rs` | Troubleshooting log, panic hook, stderr capture, diagnostic report |
 | `src/hwprobe/` | RAM, CPU, GPU, disk |
 | `src/power/` | Opt out of Windows power throttling, so background work keeps full speed; reports what slows transcription |

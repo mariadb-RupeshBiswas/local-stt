@@ -569,11 +569,11 @@ for (const dark of [false, true]) {
 
 // ---------- main: Notes, the name from setup ----------
 {
-  const { page, ctx } = await open("?view=main&tab=notes&scheme=light&name=Rupesh");
+  const { page, ctx } = await open("?view=main&tab=notes&scheme=light&name=Priya");
   const panel = page.locator("#panel-notes");
   await panel.locator(".nrow-open").first().click();
   await page.waitForTimeout(300);
-  check("your lines carry the name you gave in setup", (await panel.locator(".turn-name").allTextContents()).join(",") === "Others,Rupesh,Others" && (await panel.locator(".speaker-key").first().textContent()) === "Rupesh");
+  check("your lines carry the name you gave in setup", (await panel.locator(".turn-name").allTextContents()).join(",") === "Others,Priya,Others" && (await panel.locator(".speaker-key").first().textContent()) === "Priya");
   await ctx.close();
 }
 
@@ -2962,6 +2962,58 @@ const STOPPED = "Download stopped. It resumes where it left off.";
   const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1200&words=200", { tall: true });
   const panel = page.locator("#panel-settings");
   check("at 200 replacements Add Replacement is off and says why", (await panel.locator(".pair").count()) === 200 && (await panel.getByRole("button", { name: "Add Replacement" }).isDisabled()) && (await panel.locator(".words-full").isVisible()) && (await panel.locator(".words-full").textContent()).includes("200"));
+  await ctx.close();
+}
+
+// Settings: Learn from my fixes
+{
+  const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light&h=1400&learned=1", { tall: true });
+  const panel = page.locator("#panel-settings");
+  const learnSw = panel.getByRole("switch", { name: "Learn from my fixes" });
+  const rows = () => panel.locator(".learned-row .learned-word").allTextContents();
+  const titles = await panel.locator(".srow-title").allTextContents();
+  check("Learn from my fixes and its list sit right after Vocabulary", titles.indexOf("Learn from my fixes") === titles.indexOf("Vocabulary") + 1 && titles.indexOf("Learned from your fixes") === titles.indexOf("Vocabulary") + 2, titles);
+  check("Learn from my fixes starts on", (await learnSw.getAttribute("aria-checked")) === "true" && (await learnSw.isEnabled()));
+  await page.waitForTimeout(150);
+  check("learned fixes show as text, never as markup", JSON.stringify(await rows()) === JSON.stringify(["cooper netties", "Kubernetes", "<b>pria</b>", "Priya"]) && (await panel.locator(".learned-row b").count()) === 0, await rows());
+  check("learned rows are not editable replacements", (await panel.locator(".learned-row input").count()) === 0 && (await panel.locator(".pair").count()) === 0);
+  await panel.getByRole("button", { name: "Forget cooper netties written as Kubernetes" }).click();
+  await page.waitForTimeout(250);
+  const calls = await page.evaluate(() => window.__calls.filter((c) => c.startsWith("forget_learned_word")));
+  check("Forget removes the fix through forget_learned_word and keeps focus in the list", JSON.stringify(calls) === JSON.stringify(['forget_learned_word:{"from":"cooper netties","to":"Kubernetes"}']) && JSON.stringify(await rows()) === JSON.stringify(["<b>pria</b>", "Priya"]) && (await focusKey(page)) === "forget-0", calls);
+  await learnSw.click();
+  await page.waitForTimeout(300);
+  check("turning it off saves through set_config and empties the list", (await page.evaluate(() => window.__cfg.includes('set_config:{"learn_from_fixes":false}'))) && (await rows()).length === 0 && (await panel.locator(".learned-empty").isVisible()) && (await panel.locator(".learned-empty").textContent()) === "Nothing learned yet.");
+  await page.getByRole("switch", { name: "Paste into the focused app" }).click();
+  await page.waitForTimeout(250);
+  check("Learn from my fixes stays usable while paste is off, so it can still be turned off", await learnSw.isEnabled());
+  check("no page errors (learn from my fixes)", errors.length === 0, errors);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1400", { tall: true });
+  const panel = page.locator("#panel-settings");
+  await page.waitForTimeout(150);
+  check("with nothing learned the list says so", (await panel.locator(".learned-row").count()) === 0 && (await panel.locator(".learned-empty").isVisible()));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1400&learned=1", { tall: true });
+  const panel = page.locator("#panel-settings");
+  await page.waitForTimeout(150);
+  await panel.getByRole("button", { name: "Forget cooper netties written as Kubernetes" }).click();
+  await page.waitForTimeout(200);
+  await panel.getByRole("button", { name: "Forget <b>pria</b> written as Priya" }).click();
+  await page.waitForTimeout(250);
+  check("forgetting the last fix leaves focus on the empty message, not the page", (await focusKey(page)) === "learned-empty" && (await panel.locator(".learned-empty").textContent()) === "Nothing learned yet.", await focusKey(page));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await open("?view=main&tab=settings&scheme=light&h=1400&learned=fail", { tall: true });
+  const panel = page.locator("#panel-settings");
+  await page.waitForTimeout(150);
+  const text = await panel.locator(".learned-empty").textContent();
+  check("a failed read says it failed and never shows an empty list", text.startsWith("Couldn't load what was learned") && !text.includes("Nothing learned yet") && (await panel.locator(".learned-row").count()) === 0, text);
   await ctx.close();
 }
 

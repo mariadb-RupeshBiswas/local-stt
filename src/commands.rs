@@ -147,6 +147,11 @@ pub async fn set_config(
         }
     }
     let saved = state.update_config(|c| *c = next.clone());
+    if before.learn_from_fixes && !saved.learn_from_fixes {
+        // "Off" deletes what was learned, like history; after the save, so no new watch can start in between.
+        crate::learn::clear();
+        let _ = tauri::Emitter::emit(&app, "words-learned", ());
+    }
     let keep_changed = (saved.history_keep_days, saved.notes_keep_days)
         != (before.history_keep_days, before.notes_keep_days);
     if keep_changed {
@@ -393,6 +398,19 @@ pub fn clear_history(app: AppHandle) -> Result<(), String> {
     history::clear(&paths::history_path()).map_err(|e| e.to_string())?;
     let _ = tauri::Emitter::emit(&app, "history-changed", ());
     Ok(())
+}
+
+/// The words learned from your fixes, for the Words settings.
+#[tauri::command]
+pub fn learned_words() -> Vec<crate::config::WordReplacement> {
+    crate::learn::learned_rules()
+}
+
+/// Removes one learned word for good and returns what is left.
+#[tauri::command]
+pub fn forget_learned_word(from: String, to: String) -> Vec<crate::config::WordReplacement> {
+    crate::learn::forget(&crate::config::WordReplacement { from, to });
+    crate::learn::learned_rules()
 }
 
 /// Deletes the chosen dictations, named by their timestamps, and returns how many went.

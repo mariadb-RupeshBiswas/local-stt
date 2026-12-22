@@ -60,6 +60,8 @@ pub struct Config {
     pub spoken_commands: bool,
     /// A dictation ending in "press enter" or "send it" is pasted, then Return is pressed once.
     pub press_enter_to_send: bool,
+    /// After a paste, reads that text box for a while; words fixed there that sound like a mishearing are learned.
+    pub learn_from_fixes: bool,
     pub restore_clipboard: bool,
     pub microphone: Option<String>,
     pub theme: Theme,
@@ -133,6 +135,7 @@ impl Default for Config {
             smart_format: true,
             spoken_commands: true,
             press_enter_to_send: false,
+            learn_from_fixes: true,
             restore_clipboard: false,
             microphone: None,
             theme: Theme::Pill,
@@ -1166,6 +1169,7 @@ mod tests {
             "edit_hotkey",
             "spoken_commands",
             "press_enter_to_send",
+            "learn_from_fixes",
         ];
         let mut known: Vec<&String> = defaults
             .keys()
@@ -1197,6 +1201,7 @@ mod tests {
         assert_eq!(saved["edit_hotkey"], Value::Null);
         assert_eq!(saved["spoken_commands"], Config::default().spoken_commands);
         assert_eq!(saved["press_enter_to_send"], false);
+        assert_eq!(saved["learn_from_fixes"], true);
         let bak = with_suffix(&p, ".bak-0.16.0");
         assert_eq!(
             read_json(&bak),
