@@ -57,6 +57,7 @@
   .pv-window { width: 720px; height: 520px; border-radius: 12px; overflow: hidden; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.25); }
   .pv-windows { display: flex; flex-wrap: wrap; gap: 28px; }
   .pv-cap { margin: 0 0 8px; font-size: 12px; color: var(--label-2); }
+  .pv-toast { width: 360px; height: 60px; margin-bottom: 12px; border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-pop); }
 </style>
 </head>
 <body>
@@ -68,6 +69,7 @@
 <script src="../ui/overlay.js"></script>
 <script src="../ui/live.js"></script>
 <script src="../ui/main.js"></script>
+<script src="../ui/toast.js"></script>
 <script>
 (function () {
   "use strict";
@@ -97,6 +99,7 @@
     ["Overlay over white", "?view=overlays&wall=white"],
     ["Overlay over vivid", "?view=overlays&wall=vivid"],
     ["Live transcript", "?view=live"],
+    ["Call toast", "?view=toast&scheme=both"],
     ["History", "?view=main&tab=history&scheme=both"],
     ["Notes", "?view=main&tab=notes&scheme=both"],
     ["Insights", "?view=main&tab=insights&scheme=both"],
@@ -740,6 +743,13 @@
         data.notes.active = { id: id, startedMs: started };
         return id;
       },
+      set_note_mic_muted: function (a) {
+        window.__calls.push("set_note_mic_muted:" + a.muted);
+        var active = data.notes.active;
+        if (!active) throw "No note is recording.";
+        active.micMuted = a.muted === true;
+        bus.emit("note-state", { id: active.id, status: "recording", startedMs: active.startedMs, micMuted: active.micMuted });
+      },
       stop_note: function () {
         window.__calls.push("stop_note");
         var active = data.notes.active;
@@ -987,6 +997,32 @@
     var live = el("div", "pv-panels");
     schemes.forEach(function (s) { live.appendChild(liveDemo(s)); });
     rootEl.appendChild(live);
+  } else if (view === "toast") {
+    // main.css has its own .toast (the in-window notice), so this view swaps it for the call toast's sheet
+    document.querySelector('link[href$="main.css"]').remove();
+    var toastCss = el("link");
+    toastCss.rel = "stylesheet";
+    toastCss.href = "../ui/toast.css";
+    document.head.appendChild(toastCss);
+    rootEl.appendChild(el("h2", "", "Call toast"));
+    var toastPanels = el("div", "pv-panels");
+    schemes.forEach(function (s) {
+      var panel = el("section", "pv-panel");
+      panel.dataset.scheme = s;
+      [
+        ["start", "Call detected", { call: "Zoom" }],
+        ["ended", "Call ended: the call app let go of the microphone", { kind: "ended", reason: "released", call: "Zoom", noteId: "feedfacecafe0001" }],
+        ["quiet", "Call ended: both sides quiet for a minute", { kind: "ended", reason: "quiet", call: null, noteId: "feedfacecafe0001" }]
+      ].forEach(function (c) {
+        panel.appendChild(el("p", "pv-cap", c[1]));
+        var win = el("div", "pv-toast");
+        win.dataset.name = c[0];
+        panel.appendChild(win);
+        window.mountToast(win, makeBus({}).tauri).show(Object.assign({ showMs: 3600000, solid: solid }, c[2]));
+      });
+      toastPanels.appendChild(panel);
+    });
+    rootEl.appendChild(toastPanels);
   } else if (view === "live") {
     rootEl.appendChild(el("h2", "", "Live transcript popover" + (reduce ? " (reduced motion)" : "")));
     var livePanels = el("div", "pv-panels");

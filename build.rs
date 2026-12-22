@@ -116,6 +116,7 @@ fn main() {
         "toast_dismiss",
         "request_screen_access",
         "stop_note",
+        "set_note_mic_muted",
         "rename_note",
         "set_note_folder",
         "rename_speaker",

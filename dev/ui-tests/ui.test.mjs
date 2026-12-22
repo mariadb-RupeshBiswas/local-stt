@@ -627,6 +627,54 @@ for (const dark of [false, true]) {
   await ctx.close();
 }
 
+// ---------- toast: call ended, stop note? ----------
+{
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 60 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("file://" + ROOT + "/ui/toast.html");
+  await page.evaluate(() => {
+    window.__calls = [];
+    const fake = { core: { invoke: (cmd) => { window.__calls.push(cmd); return Promise.resolve(); } } };
+    document.body.textContent = "";
+    window.__toast = window.mountToast(document.body, fake);
+    window.__toast.show({ kind: "ended", reason: "released", call: "Zoom", noteId: "n1", showMs: 5000, solid: true });
+  });
+  const visible = async (name) => page.getByRole("button", { name }).isVisible();
+  check("the ended toast asks Call ended, Stop note?", (await page.locator(".toast-title").textContent()) === "Call ended" && (await page.locator(".toast-sub").textContent()) === "Stop note?");
+  check("it offers Stop note and Keep recording, not Start note or close", (await visible("Stop note")) && (await visible("Keep recording")) && !(await visible("Start note")) && (await page.locator(".toast-close").isHidden()));
+  const fit = await page.evaluate(() => {
+    const t = document.querySelector(".toast");
+    const title = document.querySelector(".toast-title");
+    const right = Math.max(...[...t.querySelectorAll("button")].filter((b) => !b.hidden).map((b) => b.getBoundingClientRect().right));
+    return { overflow: t.scrollWidth > t.clientWidth, cut: title.scrollWidth > title.clientWidth, right, width: t.clientWidth };
+  });
+  check("the ended toast fits its 360 px window with the title whole", !fit.overflow && !fit.cut && fit.right <= fit.width, fit);
+  await page.getByRole("button", { name: "Keep recording" }).click();
+  check("Keep recording only puts the toast away", (await page.evaluate(() => window.__calls.join(","))) === "toast_dismiss" && (await page.locator(".toast").isHidden()));
+  await page.evaluate(() => { window.__calls = []; window.__toast.show({ kind: "ended", reason: "quiet", call: null, showMs: 5000 }); });
+  check("a quiet call says All quiet", (await page.locator(".toast-title").textContent()) === "All quiet");
+  await page.getByRole("button", { name: "Stop note" }).click();
+  check("Stop note stops the note and puts the toast away", (await page.evaluate(() => window.__calls.join(","))) === "stop_note,toast_dismiss" && (await page.locator(".toast").isHidden()));
+  await page.evaluate(() => { window.__calls = []; window.__toast.show({ kind: "ended", reason: "released", showMs: 300 }); });
+  await page.waitForTimeout(500);
+  check("an ignored ended toast goes away and never stops the note", (await page.evaluate(() => window.__calls.join(","))) === "toast_dismiss");
+  await page.evaluate(() => window.__toast.show({ call: "Zoom", showMs: 5000 }));
+  check("a later call-detected toast is the start kind again", (await page.locator(".toast-title").textContent()) === "Zoom call detected" && (await visible("Start note")) && !(await visible("Stop note")) && !(await visible("Keep recording")) && (await page.locator(".toast-close").isVisible()));
+  check("no page errors (toast ended)", errors.length === 0, errors);
+  await ctx.close();
+}
+
+// ---------- preview: call toast view ----------
+{
+  const { page, ctx, errors } = await open("?view=toast&scheme=both");
+  check("the toast preview shows start, ended and quiet in both schemes", (await page.locator(".pv-toast .toast").count()) === 6 && (await page.locator(".pv-toast[data-name='ended'] .toast-title").first().textContent()) === "Call ended" && (await page.locator(".pv-toast[data-name='quiet'] .toast-title").first().textContent()) === "All quiet");
+  check("the ended preview shows Stop note and Keep recording", (await page.locator(".pv-toast[data-name='ended'] .toast-stop:visible").count()) === 2 && (await page.locator(".pv-toast[data-name='ended'] .toast-keep:visible").count()) === 2);
+  check("no page errors (toast preview)", errors.length === 0, errors);
+  await ctx.close();
+}
+
 // ---------- main: Settings > Notes > Echo cancellation ----------
 {
   const { page, ctx, errors } = await open("?view=main&tab=settings&scheme=light");
@@ -869,6 +917,16 @@ for (const dark of [false, true]) {
   check("Continue saves the consent flag and starts the note", (await page.evaluate(() => window.__cfg.includes('set_config:{"notes_consent_seen":true}'))) && (await page.evaluate(() => window.__calls)).includes("start_note"));
   check("the live note shows Recording, a timer, Stop and Copy Consent Line", (await panel.locator(".note-live .note-rec-label").textContent()) === "Recording" && (await panel.locator(".note-live .btn", { hasText: "Stop" }).count()) === 1 && (await panel.locator(".note-live .btn", { hasText: "Copy Consent Line" }).count()) === 1);
   check("an empty live note says lines come after pauses", (await panel.locator(".turn-empty").textContent()).startsWith("Listening."));
+  const muteBtn = panel.locator(".note-live .note-mute");
+  check("the live note offers Mute my mic, not pressed", (await muteBtn.textContent()) === "Mute my mic" && (await muteBtn.getAttribute("aria-pressed")) === "false" && (await panel.locator(".note-muted").count()) === 0);
+  await muteBtn.click();
+  await page.waitForTimeout(150);
+  check("Mute my mic asks the app to mute and shows the muted state", (await page.evaluate(() => window.__calls)).includes("set_note_mic_muted:true") && (await muteBtn.textContent()) === "Unmute" && (await muteBtn.getAttribute("aria-pressed")) === "true" && (await panel.locator(".note-live .note-muted").textContent()) === "Mic muted");
+  check("focus stays on the mute button after it re-renders", await page.evaluate(() => document.activeElement && document.activeElement.classList.contains("note-mute")));
+  check("the muted button looks pressed", await page.evaluate(() => getComputedStyle(document.querySelector(".note-mute")).boxShadow.includes("inset")));
+  await muteBtn.click();
+  await page.waitForTimeout(150);
+  check("Unmute turns the microphone back on", (await page.evaluate(() => window.__calls)).includes("set_note_mic_muted:false") && (await muteBtn.textContent()) === "Mute my mic" && (await muteBtn.getAttribute("aria-pressed")) === "false" && (await panel.locator(".note-muted").count()) === 0);
   await page.evaluate(() => window.__emit("note-segment", { id: "feedfacecafe0001", segment: { start_ms: 2000, end_ms: 4000, speaker: "others", text: "<b>Hello</b> from the call." } }));
   await page.evaluate(() => window.__emit("note-segment", { id: "feedfacecafe0001", segment: { start_ms: 500, end_ms: 1500, speaker: "me", text: "Can everyone hear me?" } }));
   await page.waitForTimeout(150);
@@ -2812,19 +2870,24 @@ for (const dark of [false, true]) {
   await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light" }), dark);
   check(name + ": a payload with no solid field is not solid", await page.evaluate(() => !document.querySelector(".toast").classList.contains("solid")));
   await page.evaluate((d) => window.__toast.show({ call: "Zoom", showMs: 8000, theme: d ? "dark" : "light", solid: true }), dark);
-  const ratio = await page.evaluate(() => {
+  const ratioOf = (sel) => page.evaluate((sel) => {
     const parse = (c) => { const p = c.match(/rgba?\(([^)]+)\)/)[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p[3] === undefined ? 1 : p[3] }; };
     const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
     const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
     const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
     const surface = parse(getComputedStyle(document.querySelector(".toast")).backgroundColor);
-    const cs = getComputedStyle(document.querySelector(".toast-start"));
+    const cs = getComputedStyle(document.querySelector(sel));
     const bg = over(parse(cs.backgroundColor), surface);
     const fg = over(parse(cs.color), bg);
     const l = [lum(fg), lum(bg)].sort((x, y) => y - x);
     return +((l[0] + 0.05) / (l[1] + 0.05)).toFixed(2);
-  });
+  }, sel);
+  const ratio = await ratioOf(".toast-start");
   check(name + ": Start note passes 4.5:1 on the solid toast", ratio >= 4.5, ratio);
+  await page.evaluate((d) => window.__toast.show({ kind: "ended", reason: "released", showMs: 8000, theme: d ? "dark" : "light", solid: true }), dark);
+  const stopRatio = await ratioOf(".toast-stop");
+  const keepRatio = await ratioOf(".toast-keep");
+  check(name + ": Stop note and Keep recording pass 4.5:1 on the solid toast", stopRatio >= 4.5 && keepRatio >= 4.5, { stopRatio, keepRatio });
   check("no page errors (toast solid, " + name + ")", errors.length === 0, errors);
   await ctx.close();
 }
@@ -2996,7 +3059,7 @@ for (const dark of [false, true]) {
   check("ui/ has no innerHTML, inline style, inline script or em dash", bad.length === 0, bad);
   check("preview lives outside ui/", !fs.existsSync(ROOT + "/ui/preview.html") && fs.existsSync(ROOT + "/dev/preview.html"));
   const refs = [...preview.matchAll(/(?:src|href)="(\.\.\/ui\/[^"]+)"/g)].map((m) => m[1]);
-  check("preview loads ../ui/ files that exist", refs.length === 7 && refs.every((r) => fs.existsSync(ROOT + "/dev/" + r)), refs);
+  check("preview loads ../ui/ files that exist", refs.length === 8 && refs.every((r) => fs.existsSync(ROOT + "/dev/" + r)), refs);
 }
 
 await browser.close();

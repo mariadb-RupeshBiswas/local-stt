@@ -68,6 +68,18 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   types v in your current layout.
 - Windows: the paste waits for you to let go of the shortcut's keys (up to 1.5 s), so Ctrl+V no
   longer arrives with Alt or Shift still held, and the keyboard hook ignores the paste's own keys.
+- **Mute my mic** on a running note: your side of the note goes silent (the microphone keeps
+  running, so echo cancellation still works) while the call side keeps recording. The button
+  reads **Unmute** and a "Mic muted" tag shows while muted; each new note starts unmuted.
+- "Call ended. Stop note?" prompt: while a note records, the call toast asks once when the call app
+  lets go of the microphone and the call is quiet for 5 seconds, or ("All quiet. Stop note?") when
+  both sides are quiet for a minute. **Stop note** stops it, **Keep recording** puts the prompt away; the note never stops
+  on its own. It follows the Detect calls switch.
+
+### Fixed
+
+- Chrome and other Chromium browsers get their accessibility mode switched back off after a
+  note that read names from Google Meet or Teams in the browser.
 
 ## [0.16.0] - 2026-12-21
 

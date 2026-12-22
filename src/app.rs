@@ -295,6 +295,7 @@ pub fn run() -> Result<(), String> {
             crate::commands::toast_dismiss,
             crate::commands::request_screen_access,
             crate::commands::stop_note,
+            crate::commands::set_note_mic_muted,
             crate::commands::rename_note,
             crate::commands::set_note_folder,
             crate::commands::rename_speaker,

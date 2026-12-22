@@ -161,6 +161,8 @@ Open the **Notes** tab (or **New Note** in the menu bar or tray) when a call sta
 **Consent.** Recording other people is regulated: several US states and many countries need everyone's consent. local-stt shows a reminder the first time and gives you a line to paste in the meeting chat. This is not legal advice.
 
 - **Detect calls** (Settings > Notes, on by default): when Zoom, Microsoft Teams, Slack, Webex or FaceTime starts using your microphone, or a browser window shows Google Meet or Microsoft Teams, a small prompt appears at the bottom centre of the screen you are using: "<App> call detected", "Take notes on this call?", with **Start note** and a close button. It hides after 20 seconds unless the pointer rests on it, and shows once per call (a call that drops for about 15 seconds is the same call). It does not appear while a note is recording. Nothing is recorded until you click Start note. Turn the switch off to stop the check.
+- **Call ended**: while a note records, the same prompt asks "Call ended", "Stop note?" once the call app lets go of the microphone and the call side is quiet, or "All quiet", "Stop note?" after a minute with no sound on either side. **Stop note** stops it, **Keep recording** puts the prompt away. The note never stops on its own.
+- **Mute my mic** on the running note silences your side of the note while the call side keeps recording; click **Unmute** to come back. Nothing of the muted audio is kept.
 
 ## Insights
 

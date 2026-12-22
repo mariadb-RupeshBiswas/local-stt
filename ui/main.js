@@ -1566,6 +1566,10 @@
     function renderNoteView() {
       var note = S.openNote;
       if (!note) return;
+      // a re-render replaces the mute button, so keyboard focus follows it to the new one
+      var active = document.activeElement;
+      var refocusMute = !!(active && active.classList && active.classList.contains("note-mute"));
+      var mute = null;
       clearInterval(noteTimer);
       clear(noteView);
       var recording = S.openStatus === "recording";
@@ -1600,11 +1604,15 @@
       noteView.appendChild(speakersRow(note));
       if (recording) {
         var timer = h("span", { class: "note-timer", text: clock(Date.now() - S.notes.active.startedMs) });
+        var muted = S.notes.active.micMuted === true;
+        mute = h("button", { class: "btn note-mute", type: "button", "aria-pressed": muted ? "true" : "false", text: muted ? "Unmute" : "Mute my mic", onclick: toggleMicMute });
         noteView.appendChild(h("div", { class: "note-live", role: "group", "aria-label": "Recording" },
           h("span", { class: "rec-dot", "aria-hidden": "true" }),
           h("span", { class: "note-rec-label", text: "Recording" }),
           timer,
+          muted ? h("span", { class: "tag tag-orange note-muted", text: "Mic muted" }) : null,
           h("span", { class: "note-live-gap" }),
+          mute,
           h("button", { class: "btn", type: "button", text: "Copy Consent Line", onclick: copyConsent }),
           h("button", { class: "btn btn-danger-solid", type: "button", text: "Stop", onclick: stopNote })
         ));
@@ -1624,6 +1632,17 @@
       noteView.appendChild(card);
       renderTranscript(card);
       noteView._card = card;
+      if (refocusMute && mute) mute.focus();
+    }
+
+    // only your side goes silent; the call keeps recording
+    function toggleMicMute() {
+      var next = !(S.notes.active && S.notes.active.micMuted === true);
+      Promise.resolve(invoke("set_note_mic_muted", { muted: next })).then(function () {
+        if (S.notes.active) S.notes.active.micMuted = next;
+        announce(next ? "Your microphone is muted in the note." : "Your microphone is back on in the note.");
+        renderNoteView();
+      }).catch(function (err) { toast("Couldn't change the mute: " + errText(err)); });
     }
 
     function copyConsent() {
@@ -1702,7 +1721,7 @@
     function onNoteState(p) {
       if (!p || typeof p.id !== "string") return;
       if (p.status === "recording") {
-        S.notes.active = { id: p.id, startedMs: typeof p.startedMs === "number" ? p.startedMs : Date.now() };
+        S.notes.active = { id: p.id, startedMs: typeof p.startedMs === "number" ? p.startedMs : Date.now(), micMuted: p.micMuted === true };
       } else if (S.notes.active && S.notes.active.id === p.id) {
         S.notes.active = null;
       }
