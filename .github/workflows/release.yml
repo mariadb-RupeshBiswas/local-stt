@@ -1,6 +1,6 @@
 name: Release
 
-# Every merge to main runs this; only a version neither tagged nor on PyPI is published, after full CI.
+# Every merge to main runs this; only a version neither tagged nor on PyPI is published, after CI passed on its tree.
 on:
   push:
     branches: [main]
@@ -50,8 +50,11 @@ jobs:
     name: Full CI on this commit
     needs: check
     if: needs.check.outputs.release == 'true'
+    # CI skips its heavy jobs when the merged pull request already passed them on this exact tree.
     permissions:
       contents: read
+      actions: read # that pull request's CI runs
+      pull-requests: read # which pull request this merge came from
     uses: $/.github/workflows/ci.yml
 
   # Builds alongside CI to save time; publish below still waits for CI to pass.

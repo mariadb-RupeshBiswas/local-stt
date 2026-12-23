@@ -6,6 +6,13 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- CI waits for fewer macOS runners, which GitHub runs short of: a pull request needs one (the Mac
+  wheel smoke test now runs in the macOS job), and a merge to main or a release skips the heavy
+  jobs when the pull request already passed them on the exact same tree within a day. Jobs that
+  never got a runner are re-run up to the 8th attempt.
+
 ## [0.18.0] - 2026-12-23
 
 ### Added
