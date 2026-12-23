@@ -67,7 +67,11 @@ uvx --from target/wheels/*.whl local-stt
 2. Merge it. `release.yml` publishes only a version that is neither tagged `v<version>` nor on
    PyPI: it runs the full CI on that commit while it builds the macOS and Windows wheels,
    publishes to PyPI (environment `pypi`) only after both pass, then tags the commit and creates
-   the GitHub release with the wheels attached.
+   the GitHub release with the wheels attached. When the merged pull request passed CI on the
+   exact same tree within the last day, that CI's heavy jobs are skipped (`dev/code-changed.sh`).
+
+GitHub's macOS arm64 runners run short at times: a job then waits 15 minutes and is cancelled
+with no steps. `retry-no-runner.yml` re-runs such jobs up to the 8th attempt, never a real failure.
 
 macOS wheels are signed in the `sign-macos` job by `dev/sign-macos-wheel.sh`, with the certificate
 in the `pypi` environment secrets `MACOS_SIGNING_P12` (base64) and `MACOS_SIGNING_P12_PASSWORD`;
