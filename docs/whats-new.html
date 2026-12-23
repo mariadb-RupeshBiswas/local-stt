@@ -86,12 +86,38 @@
   <h1>What's new</h1>
   <p class="lead">Every release in plain words: what changed and how it helps you. Newest first. <a href="whats-new.xml">Subscribe with the Atom feed</a>.</p>
   <ul class="jump" aria-label="Releases on this page">
+    <li><a href="#v0-18-0">0.18.0</a></li>
     <li><a href="#v0-17-0">0.17.0</a></li>
     <li><a href="#v0-16-0">0.16.0</a></li>
     <li><a href="#v0-15-0">0.15.0</a></li>
     <li><a href="#v0-14-7">0.14.7</a></li>
     <li><a href="#earlier">Earlier releases</a></li>
   </ul>
+  <article class="release" id="v0-18-0" aria-labelledby="h-0-18-0">
+    <div class="meta">
+      <span class="ver">0.18.0</span>
+      <time id="date-0-18-0" datetime="2026-12-23">23 Dec 2026</time>
+    </div>
+    <h2 id="h-0-18-0">It learns the words you fix</h2>
+    <p class="lead">Correct a misheard name the way you always do, right in the text, and local-stt spells it right from then on. Nothing to set up.</p>
+
+    <h3>New</h3>
+    <ul>
+      <li><strong>Learn from my fixes</strong> (Settings &gt; Words, on by default). After a dictation is pasted, local-stt watches that text box for up to 90 seconds. Fix a name or term it misheard, such as "cooper netties" to "Kubernetes", the same way in two dictations, and it writes it right from then on. Swapping one word for an everyday word ("their" and "there"), rewording and grammar endings (-s, -ed, -ing) are never learned. English output only.</li>
+      <li><strong>You stay in charge.</strong> What it learned is listed under Learned from your fixes, each with a trash button that forgets it. Fixing what a learned fix wrote takes it back, and neither is learned again. Your own replacement for the same words always wins.</li>
+      <li><strong>Read only, and kept on your computer.</strong> Nothing is typed for you. Password fields and common terminal apps are never read, very long documents are skipped, and only the word pair is kept. Turning it off deletes what it learned.</li>
+    </ul>
+    <figure>
+      <img src="site/whats-new/learn-from-fixes.png" width="1440" height="1040" loading="lazy" alt="Settings: Learn from my fixes is on, and Learned from your fixes lists cooper netties written as Kubernetes, with a trash button to forget it">
+      <figcaption>Fix a word in two dictations and it is learned; the trash button forgets it.</figcaption>
+    </figure>
+
+    <h3>Good to know</h3>
+    <ul>
+      <li><strong>Where it works.</strong> In apps that show their text box to Accessibility, as native apps do. Browsers and Electron apps vary, and an app that keeps its text hidden is skipped.</li>
+    </ul>
+  </article>
+
   <article class="release" id="v0-17-0" aria-labelledby="h-0-17-0">
     <div class="meta">
       <span class="ver">0.17.0</span>
