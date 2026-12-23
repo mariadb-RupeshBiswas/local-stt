@@ -27,6 +27,7 @@ whisper.cpp compiled in, shipped as a Python wheel through maturin so `uvx local
 | Hardware report | `cargo run -- doctor` |
 | Dictation speed per model and thread count | `LOCAL_STT_BENCH_MODELS="<model.bin>;<model.bin>" cargo run --release --example bench` |
 | Note pipeline on real audio (macOS, needs mic and System Audio permission) | `cargo run --release --example note_probe -- 20` while something plays |
+| Learn from my fixes reader on the focused box (macOS, metadata only, never text) | `LOCAL_STT_PROBE_WAIT_SECS=5 cargo test --lib learn::macos -- --ignored --nocapture`, then click into a text box |
 
 Clone with `--recurse-submodules`; whisper.cpp lives in `vendor/whisper.cpp` pinned to a release commit, and
 llama.cpp in `vendor/llama.cpp` at the commit whose ggml matches it (libllama builds on whisper's ggml).

@@ -243,6 +243,12 @@ mod tests {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         std::thread::sleep(std::time::Duration::from_secs(wait));
+        #[link(name = "AppKit", kind = "framework")]
+        extern "C" {
+            fn NSApplicationLoad() -> bool;
+        }
+        // SAFETY: a plain call; without a window server connection, as the app has, AX answers -25204.
+        unsafe { NSApplicationLoad() };
         // SAFETY: a plain call; the system-wide element is owned and released by Owned.
         let system = unsafe { Owned(AXUIElementCreateSystemWide()) };
         let app = element(&system, "AXFocusedApplication");

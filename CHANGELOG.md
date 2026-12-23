@@ -6,6 +6,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Dev: the Learn from my fixes reader probe (`cargo test --lib learn::macos -- --ignored`) connects to
+  the window server first, as the app does. Run from a terminal it read no focused box anywhere, because
+  a bare process gets "cannot complete" from the system-wide Accessibility element.
+
 ## [0.18.0] - 2026-12-23
 
 ### Added
