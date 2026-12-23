@@ -5,9 +5,16 @@
   <link rel="self" type="application/atom+xml" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml"/>
   <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html"/>
   <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml</id>
-  <updated>2026-12-22T12:00:00Z</updated>
+  <updated>2026-12-23T11:00:00Z</updated>
   <author><name>local-stt</name></author>
   <icon>https://mariadb-rupeshbiswas.github.io/local-stt/icon.svg</icon>
+  <entry>
+    <title>0.18.0: it learns the words you fix</title>
+    <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-18-0"/>
+    <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-18-0</id>
+    <updated>2026-12-23T11:00:00Z</updated>
+    <summary>Fix a misheard name or term the same way in two dictations, right in the text you pasted into, and local-stt writes it right from then on. It only reads, never password fields or common terminal apps, keeps just the word pair on your computer, and lists what it learned with a trash button to forget each one.</summary>
+  </entry>
   <entry>
     <title>0.17.0: rewrite text by voice, spoken commands, mute your side of a note, and your year in words</title>
     <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-17-0"/>

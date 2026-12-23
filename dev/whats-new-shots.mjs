@@ -214,6 +214,23 @@ const SHOTS = [
     clip: ".pv-window",
     marks: [{ target: ".year-card", title: "Your year in words", sub: "December and January only", side: "below" }],
   },
+  {
+    id: "learn-from-fixes",
+    alt: "Settings: Learn from my fixes is on, and Learned from your fixes lists cooper netties written as Kubernetes, with a trash button to forget it",
+    url: "?view=main&tab=settings&scheme=light&learned=1&version=0.18.0",
+    prepare: async (page) => {
+      // the preview seeds a markup row for the escaping check; Forget it as a user would
+      await page.locator(".learned-row:has-text('pria') button").click();
+      await page.waitForTimeout(300);
+      await centre(page, ".srow:has-text('Learn from my fixes')");
+    },
+    needs: [".srow:has-text('Learn from my fixes')", ".learned-row:has-text('Kubernetes')", (page) => page.locator(".learned-row").count().then((n) => n === 1 || n + " learned rows, expected 1")],
+    clip: ".pv-window",
+    marks: [
+      { target: ".srow:has-text('Learn from my fixes')", title: "Fix a misheard word in two dictations", sub: "From then on it comes out right", side: "above" },
+      { target: ".learned-row", title: "See what it learned", sub: "Forget one and it won't be learned again", side: "below" },
+    ],
+  },
 ];
 
 // Draws the focus veil, outlines and label pills on the capture, in the page's own CSS pixels.

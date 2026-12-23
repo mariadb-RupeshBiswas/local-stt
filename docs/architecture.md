@@ -55,7 +55,8 @@ becomes a paste.**
    sends **Cmd + V** or **Ctrl + V** to paste it.
 8. The text is saved to **history** (if history is on) and the pill shows "Pasted", then hides.
    With **Learn from my fixes** on (English output), a watch thread reads that text box for up to
-   90 seconds (`src/learn/`); a misheard word you fix twice becomes a learned rule.
+   90 seconds (`src/learn/`); a misheard word you fix the same way in two dictations becomes a
+   learned rule.
 9. The audio is dropped. It is never written to disk.
 
 ## The parts

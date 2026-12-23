@@ -3165,7 +3165,7 @@
       return card([
         stacked("Replacements", "When you say the words on the left, local-stt writes the words on the right. Stays on " + thisDevice() + ".", addSync(replacementsControl())),
         stacked("Vocabulary", "Names and terms to spell right, one per line. It guides the speech model but can't promise a spelling. Use a replacement for a word that still comes out wrong.", addSync(vocabularyControl())),
-        settingRow("Learn from my fixes", "After a paste, local-stt reads that text box for a minute and a half and learns names and words you fix that it misheard. English output only; never password fields or terminals. Off deletes what it learned.", addSync(toggle({
+        settingRow("Learn from my fixes", "After a paste, local-stt reads that text box for a minute and a half and learns names and words you fix that it misheard. English output only; never password fields or common terminal apps. Off deletes what it learned.", addSync(toggle({
           label: "Learn from my fixes",
           value: function () { return cfg().learn_from_fixes !== false; },
           onChange: function (v) { patchConfig({ learn_from_fixes: v }); }
