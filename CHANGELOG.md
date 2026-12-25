@@ -20,6 +20,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the window server first, as the app does. Run from a terminal it read no focused box anywhere, because
   a bare process gets "cannot complete" from the system-wide Accessibility element.
 
+### Fixed
+
+- Windows: the native C++ code is built with stack unwinding (`/EHs`), which the build had dropped. With
+  whisper.cpp 1.9.6, a graphics card that cannot run the model left a lock held, and the next model load
+  that asked for the card never finished.
+
 ## [0.18.0] - 2026-12-23
 
 ### Added
