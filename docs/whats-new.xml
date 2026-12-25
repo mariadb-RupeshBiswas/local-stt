@@ -5,9 +5,16 @@
   <link rel="self" type="application/atom+xml" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml"/>
   <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html"/>
   <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.xml</id>
-  <updated>2026-12-23T11:00:00Z</updated>
+  <updated>2026-12-25T12:00:00Z</updated>
   <author><name>local-stt</name></author>
   <icon>https://mariadb-rupeshbiswas.github.io/local-stt/icon.svg</icon>
+  <entry>
+    <title>0.18.1: speech and summary engines updated</title>
+    <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-18-1"/>
+    <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-18-1</id>
+    <updated>2026-12-25T12:00:00Z</updated>
+    <summary>A maintenance release: whisper.cpp 1.9.6 and llama.cpp 1.0.0. Nothing looks different and nothing needs changing on your side.</summary>
+  </entry>
   <entry>
     <title>0.18.0: it learns the words you fix</title>
     <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-18-0"/>
