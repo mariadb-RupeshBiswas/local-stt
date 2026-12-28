@@ -24,7 +24,8 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -eu
-          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          # The Mac wheel gate only repeats the macOS job's result, so it has no annotation of its own.
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | select(.name | endswith("Wheel smoke test (macos-latest)") | not) | .id')
           [ -n "$jobs" ] || exit 0
           for job in $jobs; do
             if ! gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
