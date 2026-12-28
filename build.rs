@@ -20,11 +20,12 @@ fn main() {
         cfg.define("GGML_VULKAN", "ON");
     }
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
+    if let Some(flag) = msvc_unwind_flag() {
+        cfg.cxxflag(flag);
+    }
     let dst = cfg.build();
 
-    cc::Build::new()
-        .cpp(true)
-        .std("c++17")
+    cpp_shim()
         .file("shim.cpp")
         .include("vendor/whisper.cpp/include")
         .include("vendor/whisper.cpp/ggml/include")
@@ -141,11 +142,31 @@ fn main() {
         .expect("tauri build step failed");
 }
 
+// The cmake crate drops CMake's own /EHsc, and without it a C++ throw never releases the locks it passes.
+fn msvc_unwind_flag() -> Option<&'static str> {
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
+    // Not /EHsc: its "c" says C functions never throw, and the shims catch what ggml throws through them.
+    msvc.then_some("/EHs")
+}
+
+fn cpp_shim() -> cc::Build {
+    let mut build = cc::Build::new();
+    build.cpp(true).std("c++17");
+    if let Some(flag) = msvc_unwind_flag() {
+        build.flag(flag);
+    }
+    build
+}
+
 // Note summaries: llama.cpp's libllama alone, built on whisper.cpp's ggml so one copy of ggml is linked.
 fn link_llama(whisper_dst: &std::path::Path) {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("llama");
     let ggml_dir = whisper_dst.join("lib").join("cmake").join("ggml");
-    let dst = cmake::Config::new("vendor/llama.cpp")
+    let mut cfg = cmake::Config::new("vendor/llama.cpp");
+    if let Some(flag) = msvc_unwind_flag() {
+        cfg.cxxflag(flag);
+    }
+    let dst = cfg
         .out_dir(&out)
         .define("BUILD_SHARED_LIBS", "OFF")
         .define("LLAMA_USE_SYSTEM_GGML", "ON")
@@ -159,9 +180,7 @@ fn link_llama(whisper_dst: &std::path::Path) {
         .define("LLAMA_CURL", "OFF")
         .profile("Release")
         .build();
-    cc::Build::new()
-        .cpp(true)
-        .std("c++17")
+    cpp_shim()
         .file("llm_shim.cpp")
         .include("vendor/llama.cpp/include")
         .include("vendor/whisper.cpp/ggml/include")

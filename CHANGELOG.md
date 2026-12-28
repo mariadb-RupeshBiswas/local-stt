@@ -6,8 +6,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-25
+
 ### Changed
 
+- whisper.cpp 1.9.6 (was 1.9.5) and llama.cpp 1.0.0 (was 0.6.0), moved together: llama.cpp 1.0.0 is the
+  newest commit whose ggml is the same as whisper.cpp 1.9.6's.
 - CI waits for fewer macOS runners, which GitHub runs short of: a pull request needs one (the Mac
   wheel smoke test now runs in the macOS job), and a merge to main or a release skips the heavy
   jobs when the pull request already passed them on the exact same tree within a day. Jobs that
@@ -15,6 +19,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Dev: the Learn from my fixes reader probe (`cargo test --lib learn::macos -- --ignored`) connects to
   the window server first, as the app does. Run from a terminal it read no focused box anywhere, because
   a bare process gets "cannot complete" from the system-wide Accessibility element.
+
+### Fixed
+
+- Windows: the native C++ code is built with stack unwinding (`/EHs`), which the build had dropped. With
+  whisper.cpp 1.9.6, a graphics card that cannot run the model left a lock held, and the next model load
+  that asked for the card never finished.
 
 ## [0.18.0] - 2026-12-23
 
