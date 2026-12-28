@@ -6,6 +6,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- CI: runs whose macOS job never got a runner are re-run again. The Mac wheel check that depends on that job
+  is red too, and the re-run workflow took it for a real failure.
+
 ## [0.18.1] - 2026-12-28
 
 ### Changed
