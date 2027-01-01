@@ -2027,7 +2027,7 @@ fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) -> 
 const PILL_CHARS: usize = 42;
 
 /// What the pill says when the microphone cannot open: the error when it fits, else its next step in short.
-fn mic_error_label(error: &str) -> &str {
+pub(crate) fn mic_error_label(error: &str) -> &str {
     if error.chars().count() <= PILL_CHARS {
         error
     } else if error.contains("access denied") {

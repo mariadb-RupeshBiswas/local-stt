@@ -232,7 +232,7 @@ fn cap_hint(hint: &str) -> &str {
 }
 
 // Whisper emits these for non-speech; strip them so silence pastes nothing.
-const NOISE_WORDS: [&str; 8] = [
+const NOISE_WORDS: [&str; 12] = [
     "silence",
     "music",
     "applause",
@@ -241,6 +241,10 @@ const NOISE_WORDS: [&str; 8] = [
     "blank_audio",
     "inaudible",
     "typing",
+    "beep",
+    "beeping",
+    "chimes",
+    "bell chimes",
 ];
 
 fn clean(text: &str) -> String {
@@ -644,6 +648,10 @@ mod tests {
         assert_eq!(clean(" [BLANK_AUDIO]"), "");
         assert_eq!(clean("(silence)"), "");
         assert_eq!(clean("[Music] hello  world (Applause)"), "hello world");
+        // What the models write for the app's own start sound.
+        for label in ["(beep)", "(Beeping)", "(chimes)", "(bell chimes)"] {
+            assert_eq!(clean(&format!("{label} Hello")), "Hello");
+        }
     }
 
     #[test]

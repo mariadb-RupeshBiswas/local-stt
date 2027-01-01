@@ -21,6 +21,10 @@ Hear the start sound, then speak: it now plays once the microphone is really lis
 - **The sound itself is never typed.** The microphone can hear it from your speakers. local-stt knows its own
   sound, so a press without any words still ends as "No speech heard".
 
+### Fixed
+
+- **Edit selection names the microphone problem** and the next step too, no longer just "Microphone unavailable".
+
 ### Under the hood
 
 - Release pages on GitHub no longer break every line in the middle, and each has a title that says what it brings.
@@ -54,8 +58,8 @@ Much faster dictation, above all on Windows. The text stays the same, only the w
 - **Pressed too early?** The pill says "Still transcribing", with the error sound. Before, nothing happened and
   your next sentence was lost.
 
-- **Microphone trouble names the next step.** A denied or unplugged microphone no longer ends as "Microphone
-  unavailable", and one that gives no sound at all is no longer called "No speech heard".
+- **Microphone trouble names the next step.** When you dictate, a denied or unplugged microphone no longer ends as
+  "Microphone unavailable", and one that gives no sound at all is no longer called "No speech heard".
 
 - **Nothing fails silently.** A setting or shortcut that cannot be saved (full disk, locked file) goes back to
   what it was and says so. A dictation that cannot be added to History says so on the pill.

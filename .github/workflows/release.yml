@@ -180,9 +180,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          subject=$(git -C src log -1 --format=%s "$GITHUB_SHA" | sed -E 's/ \(#[0-9]+\)$//; s/^Release //')
+          subject=$(git -C src log -1 --format=%s "$GITHUB_SHA")
           # A merge commit carries the pull request title in its body.
           case "$subject" in "Merge pull request "*) subject=$(git -C src log -1 --format=%b "$GITHUB_SHA" | head -n 1) ;; esac
+          subject=$(printf '%s\n' "$subject" | sed -E 's/ \(#[0-9]+\)$//; s/^Release //')
           title="v$VERSION"
           case "$subject" in "$VERSION: "*) title="v$subject" ;; esac
           sh src/dev/release-notes.sh "$VERSION" src/CHANGELOG.md > notes.md

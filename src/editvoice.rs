@@ -79,9 +79,9 @@ impl Session {
                 let (device, meter) = (cfg.microphone.as_deref(), level_meter(app));
                 match Recorder::start_with_sound(device, cfg.sounds, meter) {
                     Ok(r) => r,
-                    Err(_) => {
+                    Err(e) => {
                         diag::log("edit selection: microphone did not start");
-                        return app::fail(app, "Microphone unavailable", cfg.sounds);
+                        return app::fail(app, app::mic_error_label(&e), cfg.sounds);
                     }
                 }
             }

@@ -72,7 +72,8 @@ fn speech_windows(samples: &[f32], threshold: f32) -> usize {
     let loud: Vec<bool> = windows.clone().map(|w| rms(w) >= threshold).collect();
     let tone: Vec<bool> = windows
         .zip(&loud)
-        .map(|(w, loud)| *loud && start_sound_share(w) >= 0.6)
+        // A few samples left over at the end have no pitch.
+        .map(|(w, loud)| *loud && w.len() == WINDOW && start_sound_share(w) >= 0.6)
         .collect();
     // A window the tone only touches looks like speech, so its neighbours do not count either.
     let near_tone = |i: usize| tone[i.saturating_sub(1)..tone.len().min(i + 2)].contains(&true);
@@ -227,6 +228,13 @@ mod tests {
         heard.extend(tone(240));
         assert!(has_enough_voice(&heard, SILENCE_RMS));
         assert!(!is_silent(&heard, SILENCE_RMS));
+    }
+
+    #[test]
+    fn a_loud_scrap_at_the_end_is_not_taken_for_the_start_sound() {
+        let mut word = tone(120);
+        word.extend([0.3; 5]);
+        assert!(has_enough_voice(&word, SILENCE_RMS));
     }
 
     #[test]
