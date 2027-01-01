@@ -41,7 +41,8 @@ becomes a paste.**
    floating window) in its recording state.
 3. While you speak, the recorder keeps the sound in memory and reports the volume, so the pill's
    bars move. About every 0.8 seconds the controller asks the worker for a quick **preview** of the
-   last 18 seconds, which the live text window shows above the pill.
+   last 18 seconds, which the live text window shows above the pill. In a dictation over 30 seconds,
+   each finished piece is transcribed right away (`src/ahead.rs`), so the release waits for the rest only.
 4. You let go. The controller stops the recorder and sends the whole recording to the **worker**.
    A recording stops by itself after 5 minutes.
 5. The worker runs **Whisper** on the audio and returns the text. If you chose English output,
@@ -68,7 +69,7 @@ becomes a paste.**
 | State machine | `src/state.rs` | Decides what a key press means right now (start, stop, cancel, hands-free) |
 | Hotkey hook | `src/hotkey/` | Listens to the keyboard; one file per operating system |
 | Recorder | `src/recorder.rs`, `src/audio.rs` | Opens the microphone and turns its sound into 16 kHz mono samples |
-| Engine | `src/engine.rs`, `shim.cpp`, `llm_shim.cpp`, `voice_shim.c` | Talks to whisper.cpp, llama.cpp and sherpa-onnx (voice fingerprints, Mac with Apple silicon and Windows x64); the small shims stop C++ errors crashing Rust |
+| Engine | `src/engine.rs`, `src/ahead.rs`, `shim.cpp`, `llm_shim.cpp`, `voice_shim.c` | Talks to whisper.cpp, llama.cpp and sherpa-onnx (voice fingerprints, Mac with Apple silicon and Windows x64); the small shims stop C++ errors crashing Rust |
 | Smart formatting | `src/format.rs` | Rules that tidy the text |
 | Paste | `src/output/`, `src/clipboard.rs` | The paste key press and the private clipboard write |
 | Pill placement | `src/overlay.rs`, `src/focus/` | Where the pill goes: the screen you are typing on, your saved spot |

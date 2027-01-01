@@ -1,5 +1,6 @@
 //! Tauri wiring: tray, windows, hotkey controller, transcription worker.
 
+use crate::ahead::Ahead;
 use crate::config::{self, Config, OverlayPos, Theme};
 use crate::engine::{Engine, Opts};
 use crate::hotkey::{self, HotkeyEvent};
@@ -42,6 +43,15 @@ pub enum Job {
         opts: Opts,
         session: u64,
     },
+    /// A finished piece of the recording in progress, transcribed before the release (`ahead.rs`).
+    Ahead {
+        recording: u64,
+        from: usize,
+        pcm: Vec<f32>,
+        opts: Opts,
+    },
+    /// The recording the early pieces came from was cancelled or held no speech.
+    ForgetAhead,
     Load(PathBuf, ModelId),
     /// An edit-selection instruction: a plain pass, no words list, nothing kept.
     EditInstruction {
@@ -56,6 +66,7 @@ pub enum Job {
         queued: Instant,
         /// The microphone died mid-recording; the keys may still be held.
         salvaged: bool,
+        recording: u64,
     },
     /// One pause-to-pause piece of a note's channel; runs only when no dictation job waits.
     NoteSegment {
@@ -74,6 +85,8 @@ pub enum Job {
 
 pub enum Msg {
     Hotkey(HotkeyEvent),
+    /// The keyboard hook was taken away: no release, toggle or Esc will come for a recording in progress.
+    KeysLost,
     Partial {
         session: u64,
         text: Option<String>,
@@ -113,6 +126,8 @@ pub struct Shared {
     overlay_gen: AtomicU64,
     // Set while the final transcription waits; with abort_previews a running preview stops at its next step.
     final_pending: AtomicBool,
+    // The recording whose early pieces still count; 0 when there is none.
+    early_wanted: AtomicU64,
     /// Milliseconds per 30 s window of the loaded model's last two full passes; 0 before any.
     pass_ms: AtomicU64,
     prev_pass_ms: AtomicU64,
@@ -141,14 +156,16 @@ impl Shared {
         lock(&self.config).clone()
     }
 
+    /// For changes made in a window, which shows the error and the setting as it was.
+    pub fn try_update_config(&self, f: impl FnOnce(&mut Config)) -> Result<Config, String> {
+        change_or_undo(&mut lock(&self.config), &paths::config_path(), f)
+    }
+
+    /// A change that cannot be saved still holds until the app quits.
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> Config {
         let mut guard = lock(&self.config);
-        f(&mut guard);
-        // Every writer, the UI included, gets the words lists held to their limits.
-        config::clean_word_lists(&mut guard);
-        if let Err(e) = config::save(&paths::config_path(), &guard) {
-            diag::log(&format!("settings save failed: {e}"));
-        }
+        // The failure is in the log already.
+        let _ = change_and_save(&mut guard, &paths::config_path(), f);
         guard.clone()
     }
 }
@@ -255,6 +272,7 @@ pub fn run() -> Result<(), String> {
         snap_pending: AtomicBool::new(false),
         overlay_gen: AtomicU64::new(0),
         final_pending: AtomicBool::new(false),
+        early_wanted: AtomicU64::new(0),
         pass_ms: AtomicU64::new(0),
         prev_pass_ms: AtomicU64::new(0),
         previews_paused: AtomicBool::new(false),
@@ -958,6 +976,8 @@ pub fn hide_overlay_after(app: &AppHandle, delay_ms: u64) {
             return;
         }
         if let Some(win) = app.get_webview_window(OVERLAY) {
+            // The page cannot see a native hide, and would keep drawing its level and timer.
+            let _ = app.emit("overlay-hidden", ());
             let _ = win.hide();
         }
         hide_live(&app);
@@ -1140,6 +1160,11 @@ enum TrustChange {
     Gained,
 }
 
+// Without the permission a tap that can hold keys back may freeze the keyboard, so only an unchanged state keeps it.
+fn keeps_hook(change: TrustChange) -> bool {
+    change == TrustChange::Same
+}
+
 fn trust_change(was: bool, now: bool) -> TrustChange {
     match (was, now) {
         (true, false) => TrustChange::Lost,
@@ -1153,18 +1178,22 @@ fn watch_accessibility(app: AppHandle, mut trusted: bool) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
         let now = hotkey::accessibility_ok(false);
-        match trust_change(trusted, now) {
+        let change = trust_change(trusted, now);
+        if !keeps_hook(change) {
+            drop(lock(&shared(&app).hook).take());
+        }
+        match change {
             TrustChange::Gained => {
                 diag::log("accessibility: allowed now; keyboard hook restarted");
-                drop(lock(&shared(&app).hook).take());
                 install_hook(&app);
                 refresh_tray(&app);
-                let _ = app.emit("permissions-changed", ());
+                let _ = app.emit("permissions-changed", true);
             }
             TrustChange::Lost => {
-                diag::log("accessibility: no longer allowed");
+                diag::log("accessibility: no longer allowed; keyboard hook removed");
+                let _ = lock(&shared(&app).ctrl).send(Msg::KeysLost);
                 set_tray_problem(&app, "allow Accessibility in System Settings");
-                let _ = app.emit("permissions-changed", ());
+                let _ = app.emit("permissions-changed", false);
             }
             TrustChange::Same => {}
         }
@@ -1241,7 +1270,13 @@ fn on_captured(app: &AppHandle, combo: hotkey::Combo) {
     });
     match checked {
         Ok(()) => {
-            let cfg = s.update_config(set);
+            let cfg = match s.try_update_config(set) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    let message = format!("Couldn't save: {e}");
+                    return emit_captured(app, slot, &s.config(), Some(message));
+                }
+            };
             if let Some(hook) = lock(&s.hook).as_ref() {
                 hook.set_combo(cfg.hotkey.clone());
                 hook.set_toggle(cfg.toggle_hotkey.clone());
@@ -1298,8 +1333,15 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                 mic_warned_at = None;
                 mic_warning_cleared = false;
             }
-            if let (Some(r), Some(since)) = (recorder.as_ref(), machine.recording_since()) {
+            if let (Some(r), Some(since)) = (recorder.as_mut(), machine.recording_since()) {
                 let cfg = shared(&app).config();
+                let early = &shared(&app).early_wanted;
+                crate::ahead::send_next(
+                    r,
+                    early,
+                    &lock(&shared(&app).worker),
+                    transcribe_opts(&cfg),
+                );
                 let s = shared(&app);
                 let opened = s.mic_opened_ms.load(Ordering::Relaxed);
                 let heard = s.mic_heard.load(Ordering::Relaxed);
@@ -1385,6 +1427,7 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     // A push-to-talk hold that grows into the edit combo hands its microphone over.
                     let held = if machine.is_recording() && !machine.is_hands_free() {
                         machine.on(Input::Cancel, now);
+                        forget_early(&app);
                         recorder.take()
                     } else {
                         None
@@ -1419,6 +1462,12 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     }
                     machine.set_tap_latch(shared(&app).config().double_tap_hands_free);
                     let action = machine.on(input, now);
+                    apply(&app, action, &mut recorder, &mut machine, now);
+                    set_dictating(&app, recorder.is_some() || edit.listening());
+                }
+                Ok(Msg::KeysLost) => {
+                    edit.cancel(&app);
+                    let action = machine.on(Input::Timeout, now);
                     apply(&app, action, &mut recorder, &mut machine, now);
                     set_dictating(&app, recorder.is_some() || edit.listening());
                 }
@@ -1490,6 +1539,7 @@ fn apply(
             let opened = Instant::now();
             match Recorder::start(cfg.microphone.as_deref(), on_level) {
                 Ok(r) => {
+                    let steps = r.open_steps;
                     *recorder = Some(r);
                     s.mic_opened_ms.store(now_ms(), Ordering::Relaxed);
                     let label = if machine.is_hands_free() {
@@ -1498,7 +1548,7 @@ fn apply(
                         "Recording"
                     };
                     diag::log(&format!(
-                        "recording started ({label}), microphone opened in {} ms",
+                        "recording started ({label}), microphone opened in {} ms (find, prepare, start: {steps:?})",
                         opened.elapsed().as_millis()
                     ));
                     show_overlay(app, "recording", label, Some(now));
@@ -1511,13 +1561,7 @@ fn apply(
                     };
                     diag::log(&format!("recording could not start: {shown}"));
                     machine.on(Input::Cancel, now);
-                    // The pill fits about two short lines; long device names fall back to a generic label.
-                    let label = if e.chars().count() <= 60 {
-                        e
-                    } else {
-                        "Microphone unavailable".to_string()
-                    };
-                    fail(app, &label, cfg.sounds);
+                    fail(app, mic_error_label(&e), cfg.sounds);
                 }
             }
         }
@@ -1530,6 +1574,7 @@ fn apply(
             if cfg.sounds && !lost {
                 sound::play(sound::Cue::Stop);
             }
+            let recording = r.id;
             let rec: Recording = r.stop();
             let rms = audio::rms(&rec.samples_16k);
             diag::log(&format!(
@@ -1544,6 +1589,7 @@ fn apply(
             let voiced = audio::voiced_ms(&rec.samples_16k, audio::SILENCE_RMS);
             if lost {
                 if !crate::state::keep_after_loss(voiced) {
+                    forget_early(app);
                     diag::log(&format!(
                         "microphone lost; {voiced} ms of speech is too little to keep"
                     ));
@@ -1562,21 +1608,23 @@ fn apply(
                 let silent = rec.samples_16k.is_empty()
                     || audio::is_silent(&rec.samples_16k, audio::SILENCE_RMS);
                 if silent || !audio::has_enough_voice(&rec.samples_16k, audio::SILENCE_RMS) {
+                    forget_early(app);
                     machine.on(Input::TranscribeDone, now);
                     if silent && crate::meeting::mic_blocked() {
                         diag::log("microphone blocked by Windows privacy settings");
-                        fail(
-                            app,
-                            "Microphone blocked in Windows privacy settings",
-                            cfg.sounds,
-                        );
+                        fail(app, "Mic blocked in Windows privacy settings", cfg.sounds);
                     } else {
                         if !silent {
                             diag::log(&format!(
                                 "recording held {voiced} ms of speech, too brief to transcribe"
                             ));
                         }
-                        fail(app, "No speech heard", cfg.sounds);
+                        // A slow microphone that opened as the keys went up had no time to deliver a level.
+                        let s = shared(app);
+                        let open_for = now.saturating_sub(s.mic_opened_ms.load(Ordering::Relaxed));
+                        let heard = open_for < crate::state::MIN_HOLD_MS
+                            || s.mic_heard.load(Ordering::Relaxed);
+                        fail(app, nothing_heard_label(heard), cfg.sounds);
                     }
                     return;
                 }
@@ -1593,6 +1641,7 @@ fn apply(
                 duration_ms: rec.duration_ms,
                 queued: Instant::now(),
                 salvaged: lost,
+                recording,
             };
             shared(app).final_pending.store(true, Ordering::SeqCst);
             // Stop a preview already running, so the final pass starts at once.
@@ -1608,13 +1657,25 @@ fn apply(
                 r.cancel();
                 diag::log("recording cancelled");
             }
+            forget_early(app);
             hide_overlay_after(app, 0);
         }
         Action::HandsFree => {
             show_overlay(app, "recording", "Hands-free", machine.recording_since());
         }
+        Action::Busy => {
+            if cfg.sounds {
+                sound::play(sound::Cue::Error);
+            }
+            show_overlay(app, "transcribing", "Still transcribing", None);
+        }
         Action::Idle | Action::None => {}
     }
+}
+
+fn forget_early(app: &AppHandle) {
+    let s = shared(app);
+    crate::ahead::forget(&s.early_wanted, &lock(&s.worker));
 }
 
 /// Translation always yields English; otherwise only an explicit English setting guarantees it.
@@ -1719,7 +1780,7 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
     if watch && done.pasted && !press_enter {
         learn_after_paste(app, &text);
     }
-    record(&cfg, &model, &text, duration_ms, true);
+    let recorded = record(&cfg, &model, &text, duration_ms, true);
     let _ = app.emit("history-changed", ());
     // Beside record(), not in it: insights keep counting when history is off.
     let count_words = cfg.word_insights && english_output(&cfg);
@@ -1733,6 +1794,17 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
     );
     let _ = app.emit("insights-changed", ());
     show_paste_result(app, &cfg, done, salvaged);
+    if cfg.save_history && !recorded {
+        if done.pasted {
+            show_overlay(app, "warning", "Done, but not saved to History", None);
+            hide_overlay_after(app, 3_000);
+        } else {
+            // The pill already says why nothing was pasted, which matters more right now.
+            let message =
+                "The last dictation could not be saved to History. Check the free disk space.";
+            let _ = app.emit("notice", json!({ "message": message }));
+        }
+    }
 }
 
 // Watches the box the paste went into, and learns there while the setting stays on.
@@ -1947,7 +2019,64 @@ fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) -> 
         model: model.to_string(),
         ok,
     };
-    history::append(&paths::history_path(), &entry).is_ok()
+    let saved = history::append(&paths::history_path(), &entry);
+    if let Err(e) = &saved {
+        diag::log(&format!("history not saved: {e}"));
+    }
+    saved.is_ok()
+}
+
+// Two lines of the pill; dev/ui-tests measures the longest label.
+const PILL_CHARS: usize = 42;
+
+/// What the pill says when the microphone cannot open: the error when it fits, else its next step in short.
+fn mic_error_label(error: &str) -> &str {
+    if error.chars().count() <= PILL_CHARS {
+        error
+    } else if error.contains("access denied") {
+        "Mic access denied. Check privacy settings"
+    } else if error.contains("is not connected") {
+        "Mic not connected. Pick one in Settings"
+    } else {
+        "Microphone unavailable"
+    }
+}
+
+/// What the pill says after a recording without speech.
+fn nothing_heard_label(mic_heard: bool) -> &'static str {
+    if mic_heard {
+        "No speech heard"
+    } else {
+        "No sound. Check the mic and its permission"
+    }
+}
+
+fn change_and_save(
+    config: &mut Config,
+    path: &std::path::Path,
+    change: impl FnOnce(&mut Config),
+) -> Result<(), String> {
+    change(config);
+    // Every writer, the UI included, gets the words lists held to their limits.
+    config::clean_word_lists(config);
+    config::save(path, config).map_err(|e| {
+        diag::log(&format!("settings save failed: {e}"));
+        format!("the settings file cannot be written ({e})")
+    })
+}
+
+/// Takes a change back when it cannot be saved, so the screen, the app and the file agree.
+fn change_or_undo(
+    config: &mut Config,
+    path: &std::path::Path,
+    change: impl FnOnce(&mut Config),
+) -> Result<Config, String> {
+    let before = config.clone();
+    let saved = change_and_save(config, path, change);
+    if saved.is_err() {
+        *config = before;
+    }
+    saved.map(|()| config.clone())
 }
 
 fn copy_failed_label(saved_in_history: bool) -> &'static str {
@@ -2040,6 +2169,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
         // Note segments that failed to decode, counted until the note finishes.
         let mut segment_failures = 0u32;
         let mut logged_no_engine = false;
+        let mut ahead = Ahead::default();
         loop {
             let job = match rx.try_recv() {
                 Ok(job @ (Job::NoteSegment { .. } | Job::NoteFinish { .. })) => {
@@ -2078,6 +2208,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                                 started.elapsed().as_millis()
                             ));
                             engine = Some(e);
+                            ahead = Ahead::default();
                             // A new model's speed is unknown until it runs once.
                             shared(&app).pass_ms.store(0, Ordering::SeqCst);
                             shared(&app).prev_pass_ms.store(0, Ordering::SeqCst);
@@ -2098,13 +2229,26 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     };
                     let _ = reply.send(result);
                 }
+                Job::Ahead {
+                    recording,
+                    from,
+                    pcm,
+                    opts,
+                } => {
+                    let vocabulary = shared(&app).config().vocabulary;
+                    let wanted = shared(&app).early_wanted.load(Ordering::SeqCst) == recording;
+                    if let Some(e) = engine.as_ref().filter(|_| wanted) {
+                        ahead.piece(e, recording, from, &pcm, &opts, &vocabulary);
+                    }
+                }
+                Job::ForgetAhead => ahead = Ahead::default(),
                 Job::Partial { pcm, opts, session } => {
                     let skip = shared(&app).final_pending.load(Ordering::SeqCst);
                     let vocabulary = shared(&app).config().vocabulary;
                     let started = Instant::now();
                     let text = match (skip, engine.as_ref()) {
                         (false, Some(e)) => {
-                            transcribe_with_words(e, &pcm, &opts, &vocabulary, true).ok()
+                            transcribe_with_words(e, &pcm, &opts, &vocabulary, None).ok()
                         }
                         _ => None,
                     };
@@ -2121,6 +2265,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     duration_ms,
                     queued,
                     salvaged,
+                    recording,
                 } => {
                     let started = Instant::now();
                     let cpu_before = crate::power::cpu_time();
@@ -2129,30 +2274,33 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                         mine = crate::notes::myvoice::Profile::default();
                     }
                     let vocabulary = shared(&app).config().vocabulary;
-                    let result = match engine.as_ref() {
-                        Some(e) => transcribe_with_words(e, &pcm, &opts, &vocabulary, false),
-                        None => {
-                            Err("No model loaded yet. Open local-stt to download one.".to_string())
-                        }
+                    let early = std::mem::take(&mut ahead);
+                    let (result, done) = match engine.as_ref() {
+                        Some(e) => early.finish(e, recording, &pcm, &opts, &vocabulary),
+                        None => (
+                            Err("No model loaded yet. Open local-stt to download one.".to_string()),
+                            0,
+                        ),
                     };
                     // Only sizes and timings; the words themselves never reach the log.
                     if let Ok(text) = &result {
                         let took = started.elapsed();
-                        record_pass(&app, took, pcm.len() as u64 / 16);
+                        record_pass(&app, took, (pcm.len() - done) as u64 / 16);
                         // A low figure against the thread count means a starved or throttled CPU.
                         let busy = cpu_before
                             .zip(crate::power::cpu_time())
                             .and_then(|(a, b)| crate::power::cores_busy(b.saturating_sub(a), took))
                             .map_or_else(|| "-".to_string(), |c| format!("{c:.1}"));
                         diag::log(&format!(
-                            "transcribed {:.1} s of audio in {} ms after {} ms waiting ({} characters, {} threads, {} cores busy, {})",
+                            "transcribed {:.1} s of audio in {} ms after {} ms waiting ({} characters, {} threads, {} cores busy, {}, {:.1} s done early)",
                             duration_ms as f64 / 1000.0,
                             took.as_millis(),
                             started.duration_since(queued).as_millis(),
                             text.chars().count(),
                             opts.threads,
                             busy,
-                            crate::power::supply().describe()
+                            crate::power::supply().describe(),
+                            done as f64 / 16_000.0
                         ));
                     }
                     shared(&app).final_pending.store(false, Ordering::SeqCst);
@@ -2275,26 +2423,28 @@ fn echo_action(echoed: bool, preview: bool) -> Echo {
 }
 
 /// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is decoded again without it.
-fn transcribe_with_words(
+/// `done` is the part a final pass may skip, in samples, and its raw text; None marks a live preview.
+pub(crate) fn transcribe_with_words(
     engine: &Engine,
     pcm: &[f32],
     opts: &Opts,
     vocabulary: &[String],
-    preview: bool,
+    done: Option<(usize, &str)>,
 ) -> Result<String, String> {
     let entries = crate::format::prompt_entries(vocabulary);
     let prompt = crate::format::vocabulary_prompt(vocabulary);
-    let result = match (prompt.as_deref(), preview) {
-        (Some(hint), false) => engine.transcribe_hinted(pcm, opts, hint),
-        (Some(hint), true) => engine.transcribe_preview_hinted(pcm, opts, hint),
-        (None, false) => engine.transcribe(pcm, opts),
-        (None, true) => engine.transcribe_preview(pcm, opts),
+    let result = match (prompt.as_deref(), done) {
+        (hint, Some((samples, before))) => {
+            engine.transcribe_after(before, &pcm[samples..], opts, hint)
+        }
+        (Some(hint), None) => engine.transcribe_preview_hinted(pcm, opts, hint),
+        (None, None) => engine.transcribe_preview(pcm, opts),
     };
     let echoed = match (&result, prompt.as_deref()) {
         (Ok(text), Some(_)) => crate::format::echoes_prompt(text, &entries),
         _ => false,
     };
-    match echo_action(echoed, preview) {
+    match echo_action(echoed, done.is_none()) {
         Echo::Keep => result,
         Echo::Drop => Ok(String::new()),
         Echo::Redecode => {
@@ -2460,6 +2610,49 @@ pub fn overlay_positioning(app: &AppHandle, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_errors_keep_their_next_step_on_the_pill() {
+        let denied = crate::recorder::tests::denied_error();
+        let gone = crate::recorder::not_connected("Jabra Evolve2 65 Flex USB Link 390");
+        for (error, step) in [(denied, "privacy settings"), (gone, "Settings")] {
+            let label = mic_error_label(&error);
+            assert!(label.ends_with(step), "{label}");
+            assert!(label.chars().count() <= PILL_CHARS, "{label}");
+        }
+        let busy = "Microphone is busy in another app";
+        assert_eq!(mic_error_label(busy), busy);
+        assert_eq!(mic_error_label(&"x".repeat(80)), "Microphone unavailable");
+    }
+
+    #[test]
+    fn a_microphone_that_gave_no_signal_is_not_called_silence() {
+        assert_eq!(nothing_heard_label(true), "No speech heard");
+        assert!(nothing_heard_label(false).contains("permission"));
+        assert!(nothing_heard_label(false).chars().count() <= PILL_CHARS);
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_saved_is_taken_back_and_reported() {
+        let dir = std::env::temp_dir().join(format!("lstt-cfg-{}", std::process::id()));
+        // A folder where the file belongs makes every save fail.
+        let blocked = dir.join("config.json");
+        std::fs::create_dir_all(blocked.join("x")).unwrap();
+        let mut config = Config::default();
+        let before = config.sounds;
+        let saved = change_or_undo(&mut config, &blocked, |c| c.sounds = !before);
+        assert!(saved.is_err());
+        assert_eq!(config.sounds, before);
+        let good = dir.join("good.json");
+        let saved = change_or_undo(&mut config, &good, |c| c.sounds = !before).unwrap();
+        assert_eq!((saved.sounds, config.sounds), (!before, !before));
+        assert!(change_and_save(&mut config, &blocked, |c| c.sounds = before).is_err());
+        assert_eq!(
+            config.sounds, before,
+            "a change by the app itself holds until it quits"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn clipboard_restores_only_after_a_real_paste() {
@@ -2656,6 +2849,9 @@ mod tests {
         assert_eq!(trust_change(false, true), TrustChange::Gained);
         assert_eq!(trust_change(true, true), TrustChange::Same);
         assert_eq!(trust_change(false, false), TrustChange::Same);
+        assert!(keeps_hook(TrustChange::Same));
+        assert!(!keeps_hook(TrustChange::Gained));
+        assert!(!keeps_hook(TrustChange::Lost));
     }
 
     #[test]

@@ -119,7 +119,7 @@ local-stt --help             # every command
 
 If your terminal says `local-stt` was not found, its folder (`~/.local/bin`, or `%USERPROFILE%\.local\bin` on Windows) is not on your PATH. Put `uvx` in front instead (`uvx local-stt --help`), or add that folder to your PATH.
 
-Started from a terminal, local-stt runs as its own app, not as part of the terminal: you can close the terminal, and macOS asks for permissions in local-stt's name. On first start it downloads the default speech model (181 MB, checked against a pinned SHA-256 checksum) and puts a microphone icon in your menu bar or system tray. **Settings > General > Install** does the same as `install`, and turning on **Start at login** installs it first if needed.
+Started from a terminal, local-stt runs as its own app, not as part of the terminal: you can close the terminal, and macOS asks for permissions in local-stt's name. On first start it downloads the default speech model (181 MB, checked against a pinned SHA-256 checksum) and puts a microphone icon in your menu bar or system tray (Windows 11 keeps a new icon under the ^ arrow by the clock until you drag it out). **Settings > General > Install** does the same as `install`, and turning on **Start at login** installs it first if needed.
 
 ### First run
 

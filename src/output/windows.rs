@@ -12,19 +12,23 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     let flags = if up { KEYEVENTF_KEYUP } else { 0 };
+    // SAFETY: a plain table lookup; 0 when the layout has no such key.
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: 0,
+                // Remote desktops and virtual machines pass on the scan code, not the virtual key.
+                wScan: scan as u16,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: INJECTED_EXTRA_INFO,
@@ -213,6 +217,15 @@ pub fn send_enter() -> Result<(), PasteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_carry_the_scan_code_remote_desktops_read() {
+        for vk in [VK_CONTROL, VK_V] {
+            // SAFETY: key() fills the keyboard part of the union.
+            let scan = unsafe { key(vk, false).Anonymous.ki.wScan };
+            assert_ne!(scan, 0, "key {vk}");
+        }
+    }
 
     #[test]
     fn paste_sequence_is_ctrl_v_down_then_up() {

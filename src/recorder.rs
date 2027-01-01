@@ -1,12 +1,14 @@
 //! Microphone or system-audio capture on a dedicated thread.
 
-use crate::audio::{resample_linear, to_mono};
+use crate::audio::{resample_linear, resample_part, to_mono};
+use crate::engine::{piece_len, WINDOW};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, InterfaceType, SampleFormat, SizedSample, I24, U24};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 const TARGET_HZ: u32 = 16_000;
 // Level callbacks fire roughly every 33 ms of captured audio.
@@ -20,8 +22,10 @@ pub struct Recording {
 }
 
 type Shared = Arc<Mutex<Vec<f32>>>;
-// Channels, sample rate, and the output device a system tap was built on (macOS only).
-type Ready = Result<(u16, u32, Option<String>), String>;
+// Channels, sample rate, the output device a system tap was built on (macOS only), and how long opening took.
+type Ready = Result<(u16, u32, Option<String>, OpenSteps), String>;
+/// Milliseconds to find the device, prepare it and start it.
+pub type OpenSteps = [u128; 3];
 
 const HEADSET_OUTPUT: &str = "The sound output has a microphone of its own (a headset or USB device), so the call cannot be captured. Switch the output to speakers to record the other side.";
 
@@ -44,6 +48,20 @@ pub struct Recorder {
     rate: u32,
     // The default output the system tap listens to; None for a microphone or when it cannot be read.
     output_id: Option<String>,
+    /// Tells this run's recordings apart.
+    pub id: u64,
+    pub open_steps: OpenSteps,
+    // 16 kHz samples next_piece has returned so far.
+    handed_out: usize,
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A stretch of the recording in progress that nothing said later can change.
+pub struct Piece {
+    /// 16 kHz samples before it.
+    pub from: usize,
+    pub pcm: Vec<f32>,
 }
 
 impl Recorder {
@@ -82,7 +100,7 @@ impl Recorder {
             .spawn(move || capture_thread(source, shared, flag, on_level, ready_tx, stop_rx))
             .map_err(|e| format!("Could not start audio thread: {e}"))?;
         // Blocks through the first-run permission prompt, which can take a while.
-        let (channels, rate, output_id) = match ready_rx.recv() {
+        let (channels, rate, output_id, open_steps) = match ready_rx.recv() {
             Ok(Ok(opened)) => opened,
             Ok(Err(msg)) => {
                 let _ = thread.join();
@@ -98,6 +116,9 @@ impl Recorder {
             channels,
             rate,
             output_id,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            open_steps,
+            handed_out: 0,
         })
     }
 
@@ -125,6 +146,25 @@ impl Recorder {
             tail(&guard, self.channels, self.rate, secs).to_vec()
         };
         finish(copied, self.channels, self.rate).samples_16k
+    }
+
+    /// The next finished piece, cut where the engine cuts a long clip; None until more than one window waits.
+    pub fn next_piece(&mut self) -> Option<Piece> {
+        let from = self.handed_out;
+        let ratio = self.rate as f64 / TARGET_HZ as f64;
+        let first = (from as f64 * ratio) as usize;
+        // The last output sample reads two input frames; the engine cuts only past one full window.
+        let end = ((from + WINDOW) as f64 * ratio) as usize + 2;
+        let channels = self.channels.max(1) as usize;
+        let copied: Vec<f32> = {
+            let guard = self.samples.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(first * channels..end * channels)?.to_vec()
+        };
+        let mono = to_mono(&copied, self.channels);
+        let mut pcm = resample_part(&mono, first, ratio, from..from + WINDOW + 1);
+        pcm.truncate(piece_len(&pcm));
+        self.handed_out += pcm.len();
+        Some(Piece { from, pcm })
     }
 
     /// Everything captured since the last drain, as 16 kHz mono, while capture keeps running.
@@ -179,14 +219,15 @@ fn capture_thread(
     ready: Sender<Ready>,
     stop: Receiver<()>,
 ) {
-    let (stream, channels, rate, output_id) = match open(&source, samples, invalid, on_level) {
+    let opened = open(&source, samples, invalid, on_level);
+    let (stream, channels, rate, output_id, steps) = match opened {
         Ok(opened) => opened,
         Err(msg) => {
             let _ = ready.send(Err(msg));
             return;
         }
     };
-    let _ = ready.send(Ok((channels, rate, output_id)));
+    let _ = ready.send(Ok((channels, rate, output_id, steps)));
     // Returns on stop, cancel, or when the Recorder is dropped without either.
     let _ = stop.recv();
     drop(stream);
@@ -197,7 +238,8 @@ fn open(
     samples: Shared,
     invalid: Arc<AtomicBool>,
     on_level: Box<dyn Fn(f32) + Send + 'static>,
-) -> Result<(cpal::Stream, u16, u32, Option<String>), String> {
+) -> Result<(cpal::Stream, u16, u32, Option<String>, OpenSteps), String> {
+    let began = Instant::now();
     let host = cpal::default_host();
     let system = matches!(source, Source::System);
     let describe = |e: cpal::Error| describe(e, system);
@@ -221,6 +263,7 @@ fn open(
             (device, supported)
         }
     };
+    let found = began.elapsed().as_millis();
     let config = supported.config();
     let format = supported.sample_format();
     let stream = match format {
@@ -239,12 +282,15 @@ fn open(
         other => return Err(format!("Unsupported audio sample format: {other}")),
     }
     .map_err(describe)?;
+    let prepared = began.elapsed().as_millis();
     stream.play().map_err(describe)?;
+    let started = began.elapsed().as_millis();
     Ok((
         stream,
         supported.channels(),
         supported.sample_rate(),
         output_id,
+        [found, prepared - found, started - prepared],
     ))
 }
 
@@ -341,9 +387,11 @@ fn pick_input(
             }
         }
     }
-    Err(format!(
-        "{wanted} is not connected. Pick another microphone in Settings."
-    ))
+    Err(not_connected(wanted))
+}
+
+pub(crate) fn not_connected(name: &str) -> String {
+    format!("{name} is not connected. Pick another microphone in Settings.")
 }
 
 fn build<T>(
@@ -425,7 +473,7 @@ fn describe(err: cpal::Error, system: bool) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -476,6 +524,65 @@ mod tests {
         assert_eq!(tail(&buf, 1, 100, 1), &buf[..]);
         assert_eq!(tail(&buf[..9], 2, 2, 1), &[4.0, 5.0, 6.0, 7.0, 8.0]);
         assert!(tail(&[], 2, 48_000, 18).is_empty());
+    }
+
+    pub(crate) fn denied_error() -> String {
+        describe(cpal::Error::new(ErrorKind::PermissionDenied), false)
+    }
+
+    // A recorder with a full buffer and no device behind it.
+    pub(crate) fn recorded(samples: Vec<f32>, channels: u16, rate: u32) -> Recorder {
+        Recorder {
+            stop_tx: channel().0,
+            thread: std::thread::spawn(|| {}),
+            samples: Arc::new(Mutex::new(samples)),
+            invalid: Arc::new(AtomicBool::new(false)),
+            channels,
+            rate,
+            output_id: None,
+            id: 1,
+            open_steps: [0; 3],
+            handed_out: 0,
+        }
+    }
+
+    #[test]
+    fn early_pieces_are_the_same_samples_the_whole_recording_gives() {
+        for (rate, channels) in [
+            (48_000, 2),
+            (44_100, 1),
+            (96_000, 1),
+            (16_000, 1),
+            (8_000, 2),
+        ] {
+            let mut seed = 11u32;
+            let noise: Vec<f32> = (0..rate as usize * channels as usize * 65)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 16) as f32 / 65_536.0 - 0.5
+                })
+                .collect();
+            let whole = finish(noise.clone(), channels, rate).samples_16k;
+            let mut r = recorded(noise, channels, rate);
+            let mut at = 0;
+            while let Some(piece) = r.next_piece() {
+                assert_eq!(piece.from, at);
+                assert!(piece.pcm == whole[at..at + piece.pcm.len()], "{rate} Hz");
+                assert_eq!(piece.pcm.len(), crate::engine::piece_len(&whole[at..]));
+                at += piece.pcm.len();
+            }
+            assert!(whole.len() - at <= crate::engine::WINDOW, "{rate} Hz");
+            assert!(at > crate::engine::WINDOW, "{rate} Hz");
+        }
+    }
+
+    #[test]
+    fn no_early_piece_until_more_than_one_window_is_recorded() {
+        let mut r = recorded(vec![0.1; 48_000 * 30], 1, 48_000);
+        assert!(r.next_piece().is_none());
+        r.samples.lock().unwrap().extend([0.1; 48]);
+        assert!(r.next_piece().is_some());
+        assert!(r.next_piece().is_none());
     }
 
     #[test]

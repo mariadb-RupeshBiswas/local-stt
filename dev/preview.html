@@ -211,6 +211,7 @@
     glass.appendChild(mount);
     wall.appendChild(glass);
     var bus = makeBus({ get_state: function () { return { config: { theme: "pill" } }; } });
+    if (!window.__pill) window.__pill = bus; // the checks drive the first pill
     window.mountOverlay(mount, bus.tauri);
     bus.emit("overlay-theme", { theme: "pill", reducedMotion: reduce, solid: solid });
     // the real window is invisible while hidden, so the fake glass follows the capsule
@@ -608,6 +609,7 @@
       },
       set_config: function (a) {
         window.__cfg.push("set_config:" + JSON.stringify(a.patch));
+        if (params.get("disk") === "full") throw "the settings file cannot be written (No space left on device)"; // ?disk=full
         if (typeof a.patch.user_name === "string") {
           a.patch.user_name = a.patch.user_name.trim();
           if (a.patch.user_name.length > 60) throw "Name can't be longer than 60 characters.";

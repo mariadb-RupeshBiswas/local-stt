@@ -1,6 +1,7 @@
 //! local-stt: free, local push-to-talk speech-to-text.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod ahead;
 pub mod app;
 pub mod audio;
 pub mod autostart;

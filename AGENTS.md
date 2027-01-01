@@ -32,6 +32,8 @@ whisper.cpp compiled in, shipped as a Python wheel through maturin so `uvx local
 Clone with `--recurse-submodules`; whisper.cpp lives in `vendor/whisper.cpp` pinned to a release commit, and
 llama.cpp in `vendor/llama.cpp` at the commit whose ggml matches it (libllama builds on whisper's ggml).
 Dependabot leaves both alone: bump them together by hand on each whisper.cpp release.
+`build.rs` compiles whisper.cpp's main source from a copy with a few edits (`WHISPER_EDITS`); each must match
+exactly once, so a bump that moves that code stops the build until the edits are updated or dropped.
 `LOCAL_STT_DATA_DIR` overrides the app data folder, which keeps tests away from real user data.
 `LOCAL_STT_NO_PERMISSION_PROMPTS=1` starts without the Accessibility prompt, and
 `LOCAL_STT_EXIT_AFTER_MS=<ms>` quits the app after that long, for headless start-and-quit checks.
@@ -50,6 +52,7 @@ stderr in the terminal). `LOCAL_STT_REPLACES` is set by an update on the new cop
 | `src/overlay.rs` | Recording pill window and multi-monitor geometry |
 | `src/commands.rs` | Commands the UI may call |
 | `src/engine.rs`, `shim.cpp`, `voice_shim.c` | whisper.cpp through a small C ABI shim (C++ only to stop exceptions), plus the stderr redirect; sherpa-onnx voice fingerprints (Mac with Apple silicon and Windows x64) |
+| `src/ahead.rs` | Long dictations: finished 30 s pieces transcribed while the user still speaks |
 | `src/recorder.rs`, `src/audio.rs`, `src/sound.rs` | Microphone capture, resampling, level, cues |
 | `src/hotkey/` | Combo matching (pure), OS keyboard hooks, and clashes with shortcuts the system already uses (`clash.rs`) |
 | `src/output/` | Synthetic paste keystroke; Windows console detach |

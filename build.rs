@@ -20,10 +20,10 @@ fn main() {
         cfg.define("GGML_VULKAN", "ON");
     }
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
-    if let Some(flag) = msvc_unwind_flag() {
-        cfg.cxxflag(flag);
-    }
+    msvc_release_flags(&mut cfg);
+    use_patched_whisper(&mut cfg);
     let dst = cfg.build();
+    assert_optimized(&dst);
 
     cpp_shim()
         .file("shim.cpp")
@@ -142,11 +142,100 @@ fn main() {
         .expect("tauri build step failed");
 }
 
+// The cmake crate replaces CMake's Release flags on MSVC and leaves the optimization out (rust-lang/cmake-rs#240).
+fn msvc_release_flags(cfg: &mut cmake::Config) {
+    if let Some(unwind) = msvc_unwind_flag() {
+        cfg.cxxflag(unwind);
+        for flag in ["/O2", "/Ob2", "/DNDEBUG"] {
+            cfg.cflag(flag).cxxflag(flag);
+        }
+    }
+}
+
 // The cmake crate drops CMake's own /EHsc, and without it a C++ throw never releases the locks it passes.
 fn msvc_unwind_flag() -> Option<&'static str> {
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
     // Not /EHsc: its "c" says C functions never throw, and the shims catch what ggml throws through them.
     msvc.then_some("/EHs")
+}
+
+// whisper.cpp encodes the first 30 s once to detect the language and once more to transcribe; these edits reuse the first (ggml-org/whisper.cpp#3954).
+const WHISPER_EDITS: [(&str, &str); 3] = [
+    (
+        "    // auto-detect language if not specified\n",
+        "    bool first_window_encoded = false;\n\n    // auto-detect language if not specified\n",
+    ),
+    (
+        "        params.language = whisper_lang_str(lang_id);\n",
+        "        params.language = whisper_lang_str(lang_id);\n        \
+        first_window_encoded = params.offset_ms == 0 && params.audio_ctx == 0 && state->exp_n_audio_ctx == 0;\n",
+    ),
+    (
+        "        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {\n",
+        "        const bool encoded = first_window_encoded && seek == 0;\n        \
+        first_window_encoded = false;\n        \
+        if (!encoded && !whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {\n",
+    ),
+];
+
+// Counts encoder passes, so a test can check the work done instead of the time taken.
+const WHISPER_COUNTER: &str = r#"
+extern "C" int lstt_encoder_runs(struct whisper_context * ctx) { return ctx->state->n_encode; }
+"#;
+
+// Swaps whisper.cpp's main source for the edited copy; the rest of the submodule builds as it is.
+const SWAP_SOURCE: &str = r#"include_guard(GLOBAL)
+function(lstt_swap_source)
+  get_target_property(sources whisper SOURCES)
+  if(NOT "whisper.cpp" IN_LIST sources)
+    message(FATAL_ERROR "whisper.cpp renamed its main source; update build.rs")
+  endif()
+  list(REMOVE_ITEM sources whisper.cpp)
+  set_target_properties(whisper PROPERTIES SOURCES "${sources};${LSTT_WHISPER_SOURCE}")
+endfunction()
+cmake_language(DEFER CALL lstt_swap_source)
+"#;
+
+fn use_patched_whisper(cfg: &mut cmake::Config) {
+    let original = "vendor/whisper.cpp/src/whisper.cpp";
+    println!("cargo:rerun-if-changed={original}");
+    let source = std::fs::read_to_string(original).expect("clone with --recurse-submodules");
+    // Git on Windows may check the submodule out with CRLF.
+    let mut source = source.replace("\r\n", "\n");
+    for (old, new) in WHISPER_EDITS {
+        let found = source.matches(old).count();
+        assert_eq!(found, 1, "whisper.cpp changed, update WHISPER_EDITS: {old}");
+        source = source.replace(old, new);
+    }
+    source.push_str(WHISPER_COUNTER);
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let copy = out.join("whisper.cpp");
+    // An unchanged copy keeps its time stamp, so CMake does not compile it again.
+    if std::fs::read_to_string(&copy).ok().as_ref() != Some(&source) {
+        std::fs::write(&copy, source).expect("cannot write the edited whisper.cpp");
+    }
+    let swap = out.join("swap-source.cmake");
+    std::fs::write(&swap, SWAP_SOURCE).expect("cannot write swap-source.cmake");
+    let cmake_path = |path: &std::path::Path| path.display().to_string().replace('\\', "/");
+    cfg.define("LSTT_WHISPER_SOURCE", cmake_path(&copy))
+        .define("CMAKE_PROJECT_whisper.cpp_INCLUDE", cmake_path(&swap));
+}
+
+// An unoptimized engine still works, only many times slower, so nothing else would notice.
+fn assert_optimized(dst: &std::path::Path) {
+    let cache = dst.join("build").join("CMakeCache.txt");
+    let cache = std::fs::read_to_string(&cache).expect("cannot read CMakeCache.txt");
+    for name in ["CMAKE_C_FLAGS_RELEASE:", "CMAKE_CXX_FLAGS_RELEASE:"] {
+        let line = cache.lines().find(|line| line.starts_with(name));
+        let flags = line
+            .and_then(|line| line.split_once('='))
+            .unwrap_or(("", ""))
+            .1;
+        let optimized = flags
+            .split_whitespace()
+            .any(|flag| ["/O2", "/Ox", "-O2", "-O3"].contains(&flag));
+        assert!(optimized, "{name} no optimization flag in {flags:?}");
+    }
 }
 
 fn cpp_shim() -> cc::Build {
@@ -163,9 +252,7 @@ fn link_llama(whisper_dst: &std::path::Path) {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("llama");
     let ggml_dir = whisper_dst.join("lib").join("cmake").join("ggml");
     let mut cfg = cmake::Config::new("vendor/llama.cpp");
-    if let Some(flag) = msvc_unwind_flag() {
-        cfg.cxxflag(flag);
-    }
+    msvc_release_flags(&mut cfg);
     let dst = cfg
         .out_dir(&out)
         .define("BUILD_SHARED_LIBS", "OFF")
@@ -180,6 +267,7 @@ fn link_llama(whisper_dst: &std::path::Path) {
         .define("LLAMA_CURL", "OFF")
         .profile("Release")
         .build();
+    assert_optimized(&dst);
     cpp_shim()
         .file("llm_shim.cpp")
         .include("vendor/llama.cpp/include")

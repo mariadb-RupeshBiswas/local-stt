@@ -174,6 +174,54 @@ const calls = (page) => page.evaluate(() => window.__calls.slice());
   await ctx.close();
 }
 
+// ---------- overlay: a hidden pill does no work ----------
+{
+  const { page, ctx } = await open("?view=overlays&scheme=light");
+  const record = () => page.evaluate(() => window.__pill.emit("overlay-state", { state: "recording", label: "Recording", startedAtMs: Date.now() }));
+  // counts what the page redraws in 600 ms while a voice level keeps arriving
+  const redraws = () => page.evaluate(() => new Promise((resolve) => {
+    let seen = 0;
+    const watch = new MutationObserver((list) => { seen += list.length; });
+    watch.observe(document.querySelector(".pv-live"), { subtree: true, attributes: true, childList: true, characterData: true });
+    const voice = setInterval(() => window.__pill.emit("overlay-level", { level: Math.random() }), 50);
+    setTimeout(() => { clearInterval(voice); watch.disconnect(); resolve(seen); }, 600);
+  }));
+  await record();
+  await page.waitForTimeout(400);
+  const shown = await redraws();
+  check("a recording pill keeps drawing", shown > 20, shown);
+  await page.evaluate(() => window.__pill.emit("overlay-hidden", null));
+  await page.waitForTimeout(400);
+  const hidden = await redraws();
+  check("a pill the app has hidden stops drawing", hidden === 0, hidden);
+  await record();
+  await page.waitForTimeout(400);
+  const again = await redraws();
+  check("the next recording draws again", again > 20, again);
+  await ctx.close();
+}
+
+// ---------- overlay: no label is cut off ----------
+{
+  const { page, ctx } = await open("?view=overlays&scheme=light");
+  const live = page.locator(".pv-live").first();
+  // the texts of app.rs that ask for something, and the longest it allows (PILL_CHARS)
+  const labels = [["transcribing", "Still transcribing"], ["error", "Mic access denied. Check privacy settings"], ["error", "Mic not connected. Pick one in Settings"],
+    ["error", "No sound. Check the mic and its permission"], ["error", "Mic blocked in Windows privacy settings"], ["warning", "Done, but not saved to History"]];
+  for (const theme of ["pill", "waveform"]) {
+    await live.getByRole("button", { name: theme, exact: true }).click();
+    // the preview glass is 220 px for every theme; the app's waveform window is 260 px
+    await live.locator(".pv-glass").evaluate((n, width) => { n.style.width = width; }, theme === "waveform" ? "260px" : "");
+    for (const [state, label] of labels) {
+      await page.evaluate((p) => window.__pill.emit("overlay-state", p), { state, label });
+      await page.waitForTimeout(300);
+      const box = await live.locator(".ov-label").evaluate((n) => ({ text: n.textContent, width: [n.scrollWidth, n.clientWidth], height: [n.scrollHeight, n.clientHeight] }));
+      check(theme + " shows all of: " + label, box.text === label && box.width[0] <= box.width[1] && box.height[0] <= box.height[1] + 1, box); // one line rounds up by a pixel
+    }
+  }
+  await ctx.close();
+}
+
 // ---------- overlay: hands-free label ----------
 {
   const { page, ctx, errors } = await open("?view=overlays&scheme=light");
@@ -1016,7 +1064,10 @@ for (const dark of [false, true]) {
   check("Accessibility row says Not allowed and how to fix a stale switch", (await row.locator(".tag").textContent()) === "Not allowed" && (await row.locator(".srow-desc").textContent()).includes("minus button and add it again"));
   await row.locator(".btn", { hasText: "Open Settings" }).click();
   check("Open Settings asks the app to open the pane", (await calls(page)).includes("open_accessibility_settings"));
-  await page.evaluate(() => window.__emit("permissions-changed", {}));
+  await page.evaluate(() => window.__emit("permissions-changed", false));
+  await page.waitForTimeout(200);
+  check("a lost permission is announced as lost", (await page.locator(".sr-only[role=status]").textContent()).startsWith("Accessibility was switched off"));
+  await page.evaluate(() => window.__emit("permissions-changed", true));
   await page.waitForTimeout(200);
   check("a granted permission is announced", (await page.locator(".sr-only[role=status]").textContent()).startsWith("Accessibility is allowed"));
   const reinstall = page.locator(".srow", { has: page.locator(".srow-title", { hasText: /^Reinstall$/ }) }).locator(".btn");
@@ -2357,6 +2408,14 @@ const waitRow = (page, id, state, timeout = 12000) => page.waitForSelector('.ob-
   await ctx.close();
 }
 {
+  const { page, ctx } = await obOpen("&disk=full");
+  await obBtn(page, "Skip Setup").click();
+  await page.waitForTimeout(300);
+  const said = await page.locator(".toast").textContent();
+  check("setup closes when the settings file cannot be written, and says so", !(await page.locator(".ob").isVisible()) && said.startsWith("Couldn't save: the settings file"), said);
+  await ctx.close();
+}
+{
   const { page, ctx } = await obOpen("&fail=small&dlms=100");
   await obPrimary(page).click();
   check("a failed download shows Failed with Try Again", (await waitRow(page, "download", "failed", 15000)) && (await obRow(page, "download").locator(".ob-detail").textContent()).startsWith("The download failed") && (await obRow(page, "download").getByRole("button", { name: "Try Again" }).isVisible()));
@@ -2449,7 +2508,7 @@ const waitRow = (page, id, state, timeout = 12000) => page.waitForSelector('.ob-
   check("Windows: step 6 goes straight to the box", (await page.locator("#ob-box").isEnabled()) && (await page.locator(".ob-prompt").textContent()).includes("Hold Ctrl"));
   await obBtn(page, "Finish").click();
   await page.waitForTimeout(250);
-  check("Windows: the toast says system tray", (await page.locator(".toast").textContent()) === "local-stt lives in the system tray");
+  check("Windows: the toast says where a hidden tray icon is", (await page.locator(".toast").textContent()) === "local-stt lives in the system tray, under the ^ arrow by the clock");
   await ctx.close();
 }
 

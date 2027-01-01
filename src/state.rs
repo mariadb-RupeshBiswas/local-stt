@@ -38,6 +38,8 @@ pub enum Action {
     /// Like a stop, but the audio is kept only when `keep_after_loss` says so.
     SalvageRecording,
     CancelRecording,
+    /// A press while the last dictation is still being transcribed: nothing records, and the user is told.
+    Busy,
     Idle,
 }
 
@@ -207,6 +209,7 @@ impl Machine {
                 self.phase = Phase::Idle;
                 Action::CancelRecording
             }
+            (Phase::Transcribing, Input::Pressed | Input::Toggle) => Action::Busy,
             (Phase::Transcribing, Input::TranscribeDone) => {
                 self.phase = Phase::Idle;
                 Action::Idle
@@ -268,12 +271,12 @@ mod tests {
     }
 
     #[test]
-    fn press_during_transcribing_is_ignored() {
+    fn press_during_transcribing_records_nothing_and_says_so() {
         let mut s = Machine::new();
         s.on(Input::Pressed, 0);
         s.on(Input::Released, 1_000);
-        assert_eq!(s.on(Input::Pressed, 1_100), Action::None);
-        assert_eq!(s.on(Input::Toggle, 1_150), Action::None);
+        assert_eq!(s.on(Input::Pressed, 1_100), Action::Busy);
+        assert_eq!(s.on(Input::Toggle, 1_150), Action::Busy);
         assert_eq!(s.on(Input::Released, 1_200), Action::None);
         assert_eq!(s.on(Input::TranscribeDone, 1_500), Action::Idle);
     }

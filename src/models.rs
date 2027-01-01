@@ -227,7 +227,7 @@ fn position(id: ModelId) -> usize {
 }
 
 // ponytail: thread count stands in for CPU speed; a one-off timing on first run would be exact.
-/// Without a usable GPU, speed decides: a 4-thread CPU took 47 s for 11 s of speech with Small, 12 s with Base.
+/// Without a usable GPU, speed decides: a 4-thread CPU takes 4 to 6 s for 11 s of speech with Small, 1 to 1.5 s with Base.
 fn speed_cap(hw: &Hardware) -> Option<ModelId> {
     match (hw.gpu_accel, hw.threads) {
         (true, _) => None,

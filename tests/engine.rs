@@ -1,4 +1,5 @@
-use local_stt::engine::{Engine, Opts};
+use local_stt::ahead::Ahead;
+use local_stt::engine::{piece_len, Engine, Opts};
 use std::path::PathBuf;
 
 // The abort flag is process-wide, so the tests that raise it must not overlap.
@@ -156,6 +157,70 @@ fn hindi_is_translated() {
         )
         .unwrap();
     assert!(out.to_lowercase().contains("weather"), "{out}");
+}
+
+// The sample that ships with whisper.cpp, so this runs on Windows too.
+fn jfk() -> Vec<f32> {
+    wav_data_to_f32(&std::fs::read("vendor/whisper.cpp/samples/jfk.wav").unwrap())
+}
+
+#[test]
+fn detecting_the_language_does_not_encode_the_audio_twice() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    let pcm = jfk();
+    let run = |language: &str| {
+        let opts = Opts {
+            translate: true,
+            language: language.into(),
+            threads: 4,
+        };
+        let before = e.encoder_runs();
+        let text = e.transcribe(&pcm, &opts).unwrap();
+        (text, e.encoder_runs() - before)
+    };
+    let (fixed, fixed_runs) = run("en");
+    let (detected, detected_runs) = run("auto");
+    assert!(fixed.to_lowercase().contains("your country"), "{fixed:?}");
+    assert_eq!(detected, fixed);
+    assert_eq!((fixed_runs, detected_runs), (1, 1));
+}
+
+#[test]
+fn pieces_transcribed_early_give_the_same_text() {
+    let Some(m) = model() else {
+        eprintln!("skip: LOCAL_STT_TEST_MODEL not set");
+        return;
+    };
+    let e = Engine::load(&m).unwrap();
+    // 4 x 11 s with short pauses: one piece is done before the release.
+    let mut pcm = Vec::new();
+    for _ in 0..4 {
+        pcm.extend(jfk());
+        pcm.extend([0.0; 8_000]);
+    }
+    let opts = Opts {
+        translate: true,
+        language: "auto".into(),
+        threads: 4,
+    };
+    let whole = Ahead::default().finish(&e, 1, &pcm, &opts, &[]).0;
+    let mut ahead = Ahead::default();
+    let first = piece_len(&pcm);
+    ahead.piece(&e, 1, 0, &pcm[..first], &opts, &[]);
+    let runs = e.encoder_runs();
+    let (text, done) = ahead.finish(&e, 1, &pcm, &opts, &[]);
+    assert!(whole.as_ref().unwrap().contains("your country"));
+    assert_eq!(text, whole);
+    assert_eq!(done, first);
+    assert_eq!(
+        e.encoder_runs() - runs,
+        1,
+        "the release waits for one piece"
+    );
 }
 
 #[test]
