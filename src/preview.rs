@@ -45,10 +45,10 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_runner_pauses_with_base_and_small() {
-        let base = per_window_ms(12_176, 11_000);
-        let small = per_window_ms(46_998, 11_000);
-        assert!(!worth_running(Some(base), Some(base), false));
+    fn the_windows_runner_keeps_live_text_with_base_and_pauses_with_small() {
+        let base = per_window_ms(1_033, 11_000);
+        let small = per_window_ms(4_003, 11_000);
+        assert!(worth_running(Some(base), Some(base), false));
         assert!(!worth_running(Some(small), Some(small), false));
     }
 

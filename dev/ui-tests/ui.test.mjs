@@ -174,6 +174,33 @@ const calls = (page) => page.evaluate(() => window.__calls.slice());
   await ctx.close();
 }
 
+// ---------- overlay: a hidden pill does no work ----------
+{
+  const { page, ctx } = await open("?view=overlays&scheme=light");
+  const record = () => page.evaluate(() => window.__pill.emit("overlay-state", { state: "recording", label: "Recording", startedAtMs: Date.now() }));
+  // counts what the page redraws in 600 ms while a voice level keeps arriving
+  const redraws = () => page.evaluate(() => new Promise((resolve) => {
+    let seen = 0;
+    const watch = new MutationObserver((list) => { seen += list.length; });
+    watch.observe(document.querySelector(".pv-live"), { subtree: true, attributes: true, childList: true, characterData: true });
+    const voice = setInterval(() => window.__pill.emit("overlay-level", { level: Math.random() }), 50);
+    setTimeout(() => { clearInterval(voice); watch.disconnect(); resolve(seen); }, 600);
+  }));
+  await record();
+  await page.waitForTimeout(400);
+  const shown = await redraws();
+  check("a recording pill keeps drawing", shown > 20, shown);
+  await page.evaluate(() => window.__pill.emit("overlay-hidden", null));
+  await page.waitForTimeout(400);
+  const hidden = await redraws();
+  check("a pill the app has hidden stops drawing", hidden === 0, hidden);
+  await record();
+  await page.waitForTimeout(400);
+  const again = await redraws();
+  check("the next recording draws again", again > 20, again);
+  await ctx.close();
+}
+
 // ---------- overlay: hands-free label ----------
 {
   const { page, ctx, errors } = await open("?view=overlays&scheme=light");
@@ -2449,7 +2476,7 @@ const waitRow = (page, id, state, timeout = 12000) => page.waitForSelector('.ob-
   check("Windows: step 6 goes straight to the box", (await page.locator("#ob-box").isEnabled()) && (await page.locator(".ob-prompt").textContent()).includes("Hold Ctrl"));
   await obBtn(page, "Finish").click();
   await page.waitForTimeout(250);
-  check("Windows: the toast says system tray", (await page.locator(".toast").textContent()) === "local-stt lives in the system tray");
+  check("Windows: the toast says where a hidden tray icon is", (await page.locator(".toast").textContent()) === "local-stt lives in the system tray, under the ^ arrow by the clock");
   await ctx.close();
 }
 

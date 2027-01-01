@@ -211,6 +211,7 @@
     glass.appendChild(mount);
     wall.appendChild(glass);
     var bus = makeBus({ get_state: function () { return { config: { theme: "pill" } }; } });
+    if (!window.__pill) window.__pill = bus; // the checks drive the first pill
     window.mountOverlay(mount, bus.tauri);
     bus.emit("overlay-theme", { theme: "pill", reducedMotion: reduce, solid: solid });
     // the real window is invisible while hidden, so the fake glass follows the capsule

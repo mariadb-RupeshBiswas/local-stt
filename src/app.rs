@@ -150,14 +150,16 @@ impl Shared {
         lock(&self.config).clone()
     }
 
+    /// For changes made in a window, which shows the error and the setting as it was.
+    pub fn try_update_config(&self, f: impl FnOnce(&mut Config)) -> Result<Config, String> {
+        change_or_undo(&mut lock(&self.config), &paths::config_path(), f)
+    }
+
+    /// A change that cannot be saved still holds until the app quits.
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> Config {
         let mut guard = lock(&self.config);
-        f(&mut guard);
-        // Every writer, the UI included, gets the words lists held to their limits.
-        config::clean_word_lists(&mut guard);
-        if let Err(e) = config::save(&paths::config_path(), &guard) {
-            diag::log(&format!("settings save failed: {e}"));
-        }
+        // The failure is in the log already.
+        let _ = change_and_save(&mut guard, &paths::config_path(), f);
         guard.clone()
     }
 }
@@ -967,6 +969,8 @@ pub fn hide_overlay_after(app: &AppHandle, delay_ms: u64) {
             return;
         }
         if let Some(win) = app.get_webview_window(OVERLAY) {
+            // The page cannot see a native hide, and would keep drawing its level and timer.
+            let _ = app.emit("overlay-hidden", ());
             let _ = win.hide();
         }
         hide_live(&app);
@@ -1149,6 +1153,11 @@ enum TrustChange {
     Gained,
 }
 
+// Without the permission a live key tap can hold up every key on the Mac, so only an unchanged state keeps it.
+fn keeps_hook(change: TrustChange) -> bool {
+    change == TrustChange::Same
+}
+
 fn trust_change(was: bool, now: bool) -> TrustChange {
     match (was, now) {
         (true, false) => TrustChange::Lost,
@@ -1162,16 +1171,19 @@ fn watch_accessibility(app: AppHandle, mut trusted: bool) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
         let now = hotkey::accessibility_ok(false);
-        match trust_change(trusted, now) {
+        let change = trust_change(trusted, now);
+        if !keeps_hook(change) {
+            drop(lock(&shared(&app).hook).take());
+        }
+        match change {
             TrustChange::Gained => {
                 diag::log("accessibility: allowed now; keyboard hook restarted");
-                drop(lock(&shared(&app).hook).take());
                 install_hook(&app);
                 refresh_tray(&app);
                 let _ = app.emit("permissions-changed", ());
             }
             TrustChange::Lost => {
-                diag::log("accessibility: no longer allowed");
+                diag::log("accessibility: no longer allowed; keyboard hook removed");
                 set_tray_problem(&app, "allow Accessibility in System Settings");
                 let _ = app.emit("permissions-changed", ());
             }
@@ -1500,6 +1512,7 @@ fn apply(
             let opened = Instant::now();
             match Recorder::start(cfg.microphone.as_deref(), on_level) {
                 Ok(r) => {
+                    let steps = r.open_steps;
                     *recorder = Some(r);
                     s.mic_opened_ms.store(now_ms(), Ordering::Relaxed);
                     let label = if machine.is_hands_free() {
@@ -1508,7 +1521,7 @@ fn apply(
                         "Recording"
                     };
                     diag::log(&format!(
-                        "recording started ({label}), microphone opened in {} ms",
+                        "recording started ({label}), microphone opened in {} ms (find, prepare, start: {steps:?})",
                         opened.elapsed().as_millis()
                     ));
                     show_overlay(app, "recording", label, Some(now));
@@ -1521,12 +1534,7 @@ fn apply(
                     };
                     diag::log(&format!("recording could not start: {shown}"));
                     machine.on(Input::Cancel, now);
-                    // The pill fits about two short lines; long device names fall back to a generic label.
-                    let label = if e.chars().count() <= 60 {
-                        e
-                    } else {
-                        "Microphone unavailable".to_string()
-                    };
+                    let label = mic_error_label(&e, cfg.microphone.as_deref());
                     fail(app, &label, cfg.sounds);
                 }
             }
@@ -1587,7 +1595,8 @@ fn apply(
                                 "recording held {voiced} ms of speech, too brief to transcribe"
                             ));
                         }
-                        fail(app, "No speech heard", cfg.sounds);
+                        let heard = shared(app).mic_heard.load(Ordering::Relaxed);
+                        fail(app, nothing_heard_label(heard), cfg.sounds);
                     }
                     return;
                 }
@@ -1624,6 +1633,12 @@ fn apply(
         }
         Action::HandsFree => {
             show_overlay(app, "recording", "Hands-free", machine.recording_since());
+        }
+        Action::Busy => {
+            if cfg.sounds {
+                sound::play(sound::Cue::Error);
+            }
+            show_overlay(app, "transcribing", "Still transcribing. Try again", None);
         }
         Action::Idle | Action::None => {}
     }
@@ -1731,7 +1746,10 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
     if watch && done.pasted && !press_enter {
         learn_after_paste(app, &text);
     }
-    record(&cfg, &model, &text, duration_ms, true);
+    if !record(&cfg, &model, &text, duration_ms, true) && cfg.save_history {
+        let message = "The last dictation was pasted but could not be saved to History. Check the free disk space.";
+        let _ = app.emit("notice", json!({ "message": message }));
+    }
     let _ = app.emit("history-changed", ());
     // Beside record(), not in it: insights keep counting when history is off.
     let count_words = cfg.word_insights && english_output(&cfg);
@@ -1959,7 +1977,63 @@ fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) -> 
         model: model.to_string(),
         ok,
     };
-    history::append(&paths::history_path(), &entry).is_ok()
+    let saved = history::append(&paths::history_path(), &entry);
+    if let Err(e) = &saved {
+        diag::log(&format!("history not saved: {e}"));
+    }
+    saved.is_ok()
+}
+
+// About two short lines fit the pill.
+const PILL_CHARS: usize = 60;
+
+/// What the pill says when the microphone cannot open: the error, or without the device name when that is too long.
+fn mic_error_label(error: &str, microphone: Option<&str>) -> String {
+    let unnamed = match microphone {
+        Some(name) if !name.is_empty() => error.replace(name, "Your microphone"),
+        _ => error.to_string(),
+    };
+    [error.to_string(), unnamed]
+        .into_iter()
+        .find(|label| label.chars().count() <= PILL_CHARS)
+        .unwrap_or_else(|| "Microphone unavailable".to_string())
+}
+
+/// What the pill says after a recording without speech.
+fn nothing_heard_label(mic_heard: bool) -> &'static str {
+    if mic_heard {
+        "No speech heard"
+    } else {
+        "No sound. Check the microphone and its permission"
+    }
+}
+
+fn change_and_save(
+    config: &mut Config,
+    path: &std::path::Path,
+    change: impl FnOnce(&mut Config),
+) -> Result<(), String> {
+    change(config);
+    // Every writer, the UI included, gets the words lists held to their limits.
+    config::clean_word_lists(config);
+    config::save(path, config).map_err(|e| {
+        diag::log(&format!("settings save failed: {e}"));
+        format!("the settings file cannot be written ({e})")
+    })
+}
+
+/// Takes a change back when it cannot be saved, so the screen, the app and the file agree.
+fn change_or_undo(
+    config: &mut Config,
+    path: &std::path::Path,
+    change: impl FnOnce(&mut Config),
+) -> Result<Config, String> {
+    let before = config.clone();
+    let saved = change_and_save(config, path, change);
+    if saved.is_err() {
+        *config = before;
+    }
+    saved.map(|()| config.clone())
 }
 
 fn copy_failed_label(saved_in_history: bool) -> &'static str {
@@ -2493,6 +2567,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn microphone_errors_keep_their_next_step_on_the_pill() {
+        let denied = crate::recorder::tests::denied_error();
+        assert_eq!(mic_error_label(&denied, None), denied);
+        let gone = crate::recorder::not_connected("Jabra Evolve2 65 Flex USB Link 390");
+        let label = mic_error_label(&gone, Some("Jabra Evolve2 65 Flex USB Link 390"));
+        assert!(label.ends_with("Pick another in Settings."), "{label}");
+        assert!(label.chars().count() <= PILL_CHARS, "{label}");
+        assert_eq!(
+            mic_error_label(&"x".repeat(80), None),
+            "Microphone unavailable"
+        );
+    }
+
+    #[test]
+    fn a_microphone_that_gave_no_signal_is_not_called_silence() {
+        assert_eq!(nothing_heard_label(true), "No speech heard");
+        assert!(nothing_heard_label(false).contains("microphone"));
+        assert!(nothing_heard_label(false).chars().count() <= PILL_CHARS);
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_saved_is_taken_back_and_reported() {
+        let dir = std::env::temp_dir().join(format!("lstt-cfg-{}", std::process::id()));
+        // A folder where the file belongs makes every save fail.
+        let blocked = dir.join("config.json");
+        std::fs::create_dir_all(blocked.join("x")).unwrap();
+        let mut config = Config::default();
+        let before = config.sounds;
+        let saved = change_or_undo(&mut config, &blocked, |c| c.sounds = !before);
+        assert!(saved.is_err());
+        assert_eq!(config.sounds, before);
+        let good = dir.join("good.json");
+        let saved = change_or_undo(&mut config, &good, |c| c.sounds = !before).unwrap();
+        assert_eq!((saved.sounds, config.sounds), (!before, !before));
+        assert!(change_and_save(&mut config, &blocked, |c| c.sounds = before).is_err());
+        assert_eq!(
+            config.sounds, before,
+            "a change by the app itself holds until it quits"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn clipboard_restores_only_after_a_real_paste() {
         assert!(restore_after(true, true));
         assert!(!restore_after(true, false));
@@ -2687,6 +2804,9 @@ mod tests {
         assert_eq!(trust_change(false, true), TrustChange::Gained);
         assert_eq!(trust_change(true, true), TrustChange::Same);
         assert_eq!(trust_change(false, false), TrustChange::Same);
+        assert!(keeps_hook(TrustChange::Same));
+        assert!(!keeps_hook(TrustChange::Gained));
+        assert!(!keeps_hook(TrustChange::Lost));
     }
 
     #[test]

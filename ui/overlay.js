@@ -397,6 +397,7 @@
     paintTime();
 
     subscribe("overlay-state", onState);
+    subscribe("overlay-hidden", hide);
     subscribe("overlay-level", onLevel);
     subscribe("overlay-theme", onTheme);
 

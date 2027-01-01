@@ -3786,7 +3786,7 @@
       return Promise.resolve(invoke("set_config", { patch: { setup_done: true, user_name: name } })).then(function (saved) {
         if (saved && typeof saved === "object") S.config = saved;
         closeOnboarding();
-        toast("local-stt lives in the " + (S.platform === "windows" ? "system tray" : "menu bar"));
+        toast("local-stt lives in the " + trayPlace());
       }).catch(function (err) {
         OB.nameError = errText(err);
         obGo(1);
@@ -4225,8 +4225,13 @@
       else if (OB.screen === "asking") line.appendChild(h("span", { class: "ob-waiting", text: "Waiting for macOS" }));
     }
 
+    // Windows 11 puts a new tray icon behind the arrow until the user drags it out
+    function trayPlace() {
+      return S.platform === "windows" ? "system tray, under the ^ arrow by the clock" : "menu bar";
+    }
+
     function obChoices() {
-      var place = S.platform === "windows" ? "system tray" : "menu bar";
+      var place = trayPlace();
       var login = h("div", { class: "card ob-perm", "data-choice": "login" },
         h("h2", { class: "ob-choice-title", text: "Start local-stt when you log in?" }),
         h("p", { class: "ob-note", text: "It waits in the " + place + ", so your shortcut works as soon as you sign in. It uses little memory until you dictate. You can change this in Settings." }),

@@ -130,6 +130,11 @@ fn trim_if_large(path: &Path, max_bytes: u64, keep: usize) -> std::io::Result<()
     if std::fs::metadata(path)?.len() <= max_bytes {
         return Ok(());
     }
+    // Long entries alone pass the size; a tenth of slack keeps the next dictations from rewriting the file each time.
+    let lines = read_all(path)?.iter().filter(|b| **b == b'\n').count();
+    if lines <= keep + keep / 10 {
+        return Ok(());
+    }
     let mut newest = read_newest_first(path, keep)?;
     newest.reverse();
     let mut bytes = Vec::new();
@@ -288,6 +293,20 @@ mod tests {
         assert_eq!(kept.len(), 10);
         assert_eq!(kept[0].ts_ms, 50);
         assert_eq!(kept[9].ts_ms, 41);
+    }
+    #[test]
+    fn a_few_long_entries_are_not_rewritten_after_every_dictation() {
+        let p = tmp("long");
+        let _ = clear(&p);
+        for i in 1..=10 {
+            append_line(&p, &e(i, "some dictated text")).unwrap();
+        }
+        // A rewrite drops a line this build cannot read, so the line shows whether one happened.
+        let mut before = b"from a newer version\n".to_vec();
+        before.extend(std::fs::read(&p).unwrap());
+        std::fs::write(&p, &before).unwrap();
+        trim_if_large(&p, 100, 10).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), before);
     }
     #[test]
     fn delete_removes_only_the_chosen_entries() {

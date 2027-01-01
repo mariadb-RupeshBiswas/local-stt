@@ -146,7 +146,7 @@ pub async fn set_config(
             diag::clear();
         }
     }
-    let saved = state.update_config(|c| *c = next.clone());
+    let saved = state.try_update_config(|c| *c = next.clone())?;
     if before.learn_from_fixes && !saved.learn_from_fixes {
         // "Off" deletes what was learned, like history; after the save, so no new watch can start in between.
         crate::learn::clear();

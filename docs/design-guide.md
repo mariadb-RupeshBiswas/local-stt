@@ -81,7 +81,7 @@ transcribing, a smaller second line names the model in use ("Whisper Medium"); i
 - No em dashes anywhere; use a comma, colon, parentheses or two sentences.
 - Delete dialogs name the count and say it is permanent: "Delete 3 dictations?" then "They
   will be removed from this Mac. This can't be undone." with Cancel and Delete.
-- Errors say what to do next: "Microphone access denied. Allow it in system privacy settings."
+- Errors say what to do next: "Microphone access denied. Allow it in privacy settings."
 - Platform words follow the platform: "this Mac" / "this PC", Cmd / Ctrl, Fn key names on macOS.
 - Never claim what the code does not guarantee. "Never uploaded" appears only where it is true.
 

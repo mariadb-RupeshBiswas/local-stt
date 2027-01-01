@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 const TARGET_HZ: u32 = 16_000;
 // Level callbacks fire roughly every 33 ms of captured audio.
@@ -21,8 +22,10 @@ pub struct Recording {
 }
 
 type Shared = Arc<Mutex<Vec<f32>>>;
-// Channels, sample rate, and the output device a system tap was built on (macOS only).
-type Ready = Result<(u16, u32, Option<String>), String>;
+// Channels, sample rate, the output device a system tap was built on (macOS only), and how long opening took.
+type Ready = Result<(u16, u32, Option<String>, OpenSteps), String>;
+/// Milliseconds to find the device, prepare it and start it.
+pub type OpenSteps = [u128; 3];
 
 const HEADSET_OUTPUT: &str = "The sound output has a microphone of its own (a headset or USB device), so the call cannot be captured. Switch the output to speakers to record the other side.";
 
@@ -47,6 +50,7 @@ pub struct Recorder {
     output_id: Option<String>,
     /// Tells this run's recordings apart.
     pub id: u64,
+    pub open_steps: OpenSteps,
     // 16 kHz samples next_piece has returned so far.
     handed_out: usize,
 }
@@ -96,7 +100,7 @@ impl Recorder {
             .spawn(move || capture_thread(source, shared, flag, on_level, ready_tx, stop_rx))
             .map_err(|e| format!("Could not start audio thread: {e}"))?;
         // Blocks through the first-run permission prompt, which can take a while.
-        let (channels, rate, output_id) = match ready_rx.recv() {
+        let (channels, rate, output_id, open_steps) = match ready_rx.recv() {
             Ok(Ok(opened)) => opened,
             Ok(Err(msg)) => {
                 let _ = thread.join();
@@ -113,6 +117,7 @@ impl Recorder {
             rate,
             output_id,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            open_steps,
             handed_out: 0,
         })
     }
@@ -214,14 +219,15 @@ fn capture_thread(
     ready: Sender<Ready>,
     stop: Receiver<()>,
 ) {
-    let (stream, channels, rate, output_id) = match open(&source, samples, invalid, on_level) {
+    let opened = open(&source, samples, invalid, on_level);
+    let (stream, channels, rate, output_id, steps) = match opened {
         Ok(opened) => opened,
         Err(msg) => {
             let _ = ready.send(Err(msg));
             return;
         }
     };
-    let _ = ready.send(Ok((channels, rate, output_id)));
+    let _ = ready.send(Ok((channels, rate, output_id, steps)));
     // Returns on stop, cancel, or when the Recorder is dropped without either.
     let _ = stop.recv();
     drop(stream);
@@ -232,7 +238,8 @@ fn open(
     samples: Shared,
     invalid: Arc<AtomicBool>,
     on_level: Box<dyn Fn(f32) + Send + 'static>,
-) -> Result<(cpal::Stream, u16, u32, Option<String>), String> {
+) -> Result<(cpal::Stream, u16, u32, Option<String>, OpenSteps), String> {
+    let began = Instant::now();
     let host = cpal::default_host();
     let system = matches!(source, Source::System);
     let describe = |e: cpal::Error| describe(e, system);
@@ -256,6 +263,7 @@ fn open(
             (device, supported)
         }
     };
+    let found = began.elapsed().as_millis();
     let config = supported.config();
     let format = supported.sample_format();
     let stream = match format {
@@ -274,12 +282,15 @@ fn open(
         other => return Err(format!("Unsupported audio sample format: {other}")),
     }
     .map_err(describe)?;
+    let prepared = began.elapsed().as_millis();
     stream.play().map_err(describe)?;
+    let started = began.elapsed().as_millis();
     Ok((
         stream,
         supported.channels(),
         supported.sample_rate(),
         output_id,
+        [found, prepared - found, started - prepared],
     ))
 }
 
@@ -376,9 +387,11 @@ fn pick_input(
             }
         }
     }
-    Err(format!(
-        "{wanted} is not connected. Pick another microphone in Settings."
-    ))
+    Err(not_connected(wanted))
+}
+
+pub(crate) fn not_connected(name: &str) -> String {
+    format!("{name} is not connected. Pick another in Settings.")
 }
 
 fn build<T>(
@@ -451,7 +464,7 @@ fn describe(err: cpal::Error, system: bool) -> String {
             "System audio recording is not allowed. Allow it in system privacy settings.".into()
         }
         ErrorKind::PermissionDenied => {
-            "Microphone access denied. Allow it in system privacy settings.".into()
+            "Microphone access denied. Allow it in privacy settings.".into()
         }
         ErrorKind::DeviceNotAvailable => format!("{what} not available"),
         ErrorKind::DeviceBusy => format!("{what} is busy in another app"),
@@ -513,6 +526,10 @@ pub(crate) mod tests {
         assert!(tail(&[], 2, 48_000, 18).is_empty());
     }
 
+    pub(crate) fn denied_error() -> String {
+        describe(cpal::Error::new(ErrorKind::PermissionDenied), false)
+    }
+
     // A recorder with a full buffer and no device behind it.
     pub(crate) fn recorded(samples: Vec<f32>, channels: u16, rate: u32) -> Recorder {
         Recorder {
@@ -524,6 +541,7 @@ pub(crate) mod tests {
             rate,
             output_id: None,
             id: 1,
+            open_steps: [0; 3],
             handed_out: 0,
         }
     }
