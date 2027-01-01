@@ -122,6 +122,20 @@ impl Recorder {
         })
     }
 
+    /// `start`, then the start sound: people speak as soon as they hear it, so the microphone must listen by then.
+    pub fn start_with_sound(
+        device: Option<&str>,
+        sounds: bool,
+        on_level: Box<dyn Fn(f32) + Send + 'static>,
+    ) -> Result<Recorder, String> {
+        let sound = || {
+            if sounds {
+                crate::sound::play(crate::sound::Cue::Start);
+            }
+        };
+        open_then(|| Self::start(device, on_level), sound)
+    }
+
     /// True once the stream stopped for good and only a new Recorder records again.
     pub fn invalidated(&self) -> bool {
         self.invalid.load(Ordering::Relaxed)
@@ -209,6 +223,15 @@ fn finish(interleaved: Vec<f32>, channels: u16, rate: u32) -> Recording {
         samples_16k,
         duration_ms,
     }
+}
+
+fn open_then<T>(
+    open: impl FnOnce() -> Result<T, String>,
+    sound: impl FnOnce(),
+) -> Result<T, String> {
+    let opened = open()?;
+    sound();
+    Ok(opened)
 }
 
 fn capture_thread(
@@ -484,6 +507,25 @@ pub(crate) mod tests {
         assert!(!ends_stream(ErrorKind::DeviceChanged));
         assert!(is_transient(ErrorKind::Xrun));
         assert!(!is_transient(ErrorKind::StreamInvalidated));
+    }
+
+    #[test]
+    fn the_start_sound_waits_until_the_microphone_listens() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        let open = || {
+            steps.borrow_mut().push("listens");
+            Ok(7)
+        };
+        assert_eq!(open_then(open, || steps.borrow_mut().push("sound")), Ok(7));
+        assert_eq!(*steps.borrow(), ["listens", "sound"]);
+    }
+
+    #[test]
+    fn a_microphone_that_cannot_open_plays_no_start_sound() {
+        let mut played = false;
+        let opened: Result<(), String> = open_then(|| Err("denied".into()), || played = true);
+        assert_eq!(opened, Err("denied".into()));
+        assert!(!played);
     }
 
     #[test]

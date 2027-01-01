@@ -58,8 +58,16 @@
   .release h2 { font-size: 1.7rem; line-height: 1.2; margin: 10px 0 10px; letter-spacing: -0.01em; }
   .release h3 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 28px 0 8px; }
   .release ul { margin: 0; padding-left: 20px; }
+  .release figure + ul { margin-top: 20px; }
   .release li { margin: 0 0 10px; }
   .release li strong { color: var(--fg); }
+  .release table { width: 100%; border-collapse: collapse; margin: 24px 0 8px; }
+  .release th, .release td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .release th { font-weight: 400; }
+  .release thead th { color: var(--muted); font-size: 0.92rem; }
+  .release th span { display: block; color: var(--muted); font-size: 0.92rem; }
+  .release td { white-space: nowrap; }
+  .release td:last-child { font-weight: 700; padding-right: 0; }
   figure { margin: 20px 0 8px; }
   figure img { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); display: block; }
   figcaption { color: var(--muted); font-size: 0.92rem; margin-top: 8px; }
@@ -86,6 +94,7 @@
   <h1>What's new</h1>
   <p class="lead">Every release in plain words: what changed and how it helps you. Newest first. <a href="whats-new.xml">Subscribe with the Atom feed</a>.</p>
   <ul class="jump" aria-label="Releases on this page">
+    <li><a href="#v0-19-1">0.19.1</a></li>
     <li><a href="#v0-19-0">0.19.0</a></li>
     <li><a href="#v0-18-1">0.18.1</a></li>
     <li><a href="#v0-18-0">0.18.0</a></li>
@@ -95,6 +104,28 @@
     <li><a href="#v0-14-7">0.14.7</a></li>
     <li><a href="#earlier">Earlier releases</a></li>
   </ul>
+  <article class="release" id="v0-19-1" aria-labelledby="h-0-19-1">
+    <div class="meta">
+      <span class="ver">0.19.1</span>
+      <time datetime="2027-01-02">2 Jan 2027</time>
+    </div>
+    <h2 id="h-0-19-1">Hear the sound, then speak</h2>
+    <p class="lead">The start sound now plays once the microphone is really listening. Speak at the sound, and your first word is in the text.</p>
+    <figure>
+      <img src="site/whats-new/start-sound.svg" width="720" height="330" alt="Before: the start sound played at the key press and the microphone listened about 0.2 seconds later, so words in between were lost. Now: the microphone listens first, then the sound plays.">
+      <figcaption>The sound waits for the microphone, not the other way round.</figcaption>
+    </figure>
+    <h3>Improved</h3>
+    <ul>
+      <li><strong>No more lost first word.</strong> The sound used to play as you pressed the shortcut, but the microphone needed about 0.2 seconds more to open. In our test with 60 short recordings, losing that moment got 22% of the words wrong instead of 6%.</li>
+      <li><strong>The sound itself is never typed.</strong> The microphone can hear it from your speakers. local-stt knows its own sound, so a press without any words still ends as &ldquo;No speech heard&rdquo;.</li>
+    </ul>
+    <h3>Fixed</h3>
+    <ul>
+      <li>Editing a selection by voice now says what is wrong with the microphone and what to do, like dictation does.</li>
+    </ul>
+  </article>
+
   <article class="release" id="v0-19-0" aria-labelledby="h-0-19-0">
     <div class="meta">
       <span class="ver">0.19.0</span>
@@ -102,20 +133,37 @@
     </div>
     <h2 id="h-0-19-0">Much faster dictation, above all on Windows</h2>
     <p class="lead">Let go of the shortcut and your words are there sooner. The text is the same as before; only the waiting is shorter.</p>
-    <h3>Improved</h3>
+    <table>
+      <thead><tr><th scope="col">Until your text appears</th><th scope="col">Before</th><th scope="col">Now</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Mac with M4 Pro, a short sentence <span>Whisper Medium</span></th><td>0.80 s</td><td>0.45 s</td></tr>
+        <tr><th scope="row">Mac with M4 Pro, a minute and a half <span>Whisper Medium</span></th><td>about 4 s</td><td>0.8 s</td></tr>
+        <tr><th scope="row">Windows without a graphics chip, 11 seconds <span>Whisper Base</span></th><td>11.3 s</td><td>1.0 to 1.5 s</td></tr>
+        <tr><th scope="row">Windows without a graphics chip, 11 seconds <span>Whisper Small</span></th><td>46 s</td><td>4.0 to 5.8 s</td></tr>
+      </tbody>
+    </table>
+    <h3>Faster</h3>
     <ul>
-      <li><strong>Windows PCs without a usable graphics chip: 8 to 11 times faster.</strong> Earlier Windows versions were compiled without optimization, a mistake in our build. On 4-thread test machines, 11 seconds of speech now take 1.0 to 1.5 seconds with Whisper Base instead of 11.3, and 4.0 to 5.8 seconds with Whisper Small instead of 46. Note summaries come from the same corrected build.</li>
-      <li><strong>Auto-detect reads your voice once, not twice.</strong> With Spoken language on Auto-detect, the default, a short dictation with Whisper Medium takes 0.45 seconds on an Apple M4 Pro, down from 0.80. Windows gains as well.</li>
-      <li><strong>Long dictations no longer pile up.</strong> Each finished 30 seconds is transcribed while you are still speaking, so letting go waits only for the last part: 0.8 seconds instead of about 4 for a minute and a half (Whisper Medium, M4 Pro).</li>
+      <li><strong>Windows runs at full speed.</strong> Earlier Windows versions were compiled without optimization, a mistake in our build. Note summaries come from the same corrected build.</li>
+      <li><strong>Auto-detect reads your voice once, not twice.</strong> With Spoken language on Auto-detect, the default, finding the language and writing the text now share one pass.</li>
+      <li><strong>Long dictations no longer pile up.</strong> Each finished 30 seconds is transcribed while you are still speaking, so letting go waits only for the last part.</li>
+    </ul>
+    <h3>Clearer messages</h3>
+    <figure>
+      <img src="site/whats-new/pill-messages.png" width="1180" height="760" loading="lazy" alt="Four messages on the pill. Still transcribing: you pressed too early. Mic not connected, pick one in Settings: your microphone is unplugged. No sound, check the mic and its permission: the microphone gives no sound. Done, but not saved to History: your text was pasted.">
+      <figcaption>The pill says what happened and what to do next.</figcaption>
+    </figure>
+    <ul>
+      <li><strong>Pressed too early?</strong> The pill says &ldquo;Still transcribing&rdquo;. Before, nothing happened and your next sentence was lost.</li>
+      <li><strong>Microphone trouble names the next step:</strong> allow it in privacy settings, pick another one, or check it when it gives no sound at all.</li>
+      <li><strong>Nothing fails silently.</strong> A setting that cannot be saved, for example on a full disk, goes back to what it was and tells you. A dictation that cannot be added to History says so on the pill.</li>
+      <li><strong>Windows 11 hides new tray icons.</strong> The setup now says where to look: under the ^ arrow by the clock.</li>
     </ul>
     <h3>Fixed</h3>
     <ul>
-      <li>Pressing the shortcut while the last dictation was still being transcribed did nothing, and your next sentence was lost. The pill now says &ldquo;Still transcribing&rdquo;.</li>
-      <li>Microphone problems say what to do: allow it in privacy settings, pick another one, or check the microphone when it gives no sound at all.</li>
-      <li>A setting that cannot be saved, for example on a full disk, goes back to what it was and tells you. A dictation that cannot be added to History says so on the pill.</li>
       <li>After a cancelled recording the hidden pill kept working in the background until the next dictation.</li>
+      <li>With a few very long dictations, the whole History file was written again after every dictation.</li>
       <li>Mac: when you switch off Accessibility while local-stt runs, its keyboard listener stops within a few seconds, and a recording in progress keeps its words.</li>
-      <li>Windows: setup tells you where Windows 11 hides a new tray icon.</li>
     </ul>
   </article>
 

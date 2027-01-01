@@ -14,36 +14,45 @@ const ACCENT = "#0C66E4";
 
 // Real strings from src/, so a shot shows what the app sends (src/app.rs, src/download.rs).
 const COPY_FAILED = "Copy failed. Text saved in History";
+const PILL_MESSAGES = [
+  ["Still transcribing", "transcribing"],
+  ["Mic not connected. Pick one in Settings", "error"],
+  ["No sound. Check the mic and its permission", "error"],
+  ["Done, but not saved to History", "warning"],
+];
 const DOWNLOAD_FAILED = "Can't reach the download server. Check your connection and try again. It resumes where it stopped.";
 
-// Mounts the real overlay.js on its own mock bus and sends it the states the app sends.
-async function pillShot(page, label, state) {
-  await page.evaluate(({ label, state }) => {
+// Mounts the real overlay.js once per pill, each on its own mock bus, and sends it the states the app sends.
+async function pillShot(page, pills, wallCss = "width:560px;height:120px") {
+  await page.evaluate(({ pills, wallCss }) => {
     document.getElementById("pv-nav").remove();
     document.querySelector("h1").remove();
     const root = document.getElementById("pv-root");
     root.textContent = "";
-    const handlers = {};
-    const tauri = {
-      event: { listen: (n, fn) => { (handlers[n] = handlers[n] || []).push(fn); return Promise.resolve(() => {}); } },
-      core: { invoke: () => Promise.resolve(null) },
-    };
-    const emit = (n, payload) => (handlers[n] || []).forEach((fn) => fn({ payload }));
     const wall = document.createElement("div");
     wall.className = "pv-wall";
     wall.id = "wn-wall";
-    wall.style.cssText = "width:560px;height:120px";
-    const glass = document.createElement("div");
-    glass.className = "pv-glass theme-pill";
-    const mount = document.createElement("div");
-    mount.className = "pv-ov";
-    glass.appendChild(mount);
-    wall.appendChild(glass);
+    wall.style.cssText = wallCss;
     root.appendChild(wall);
-    window.mountOverlay(mount, tauri, { autoHide: false });
-    emit("overlay-theme", { theme: "pill", reducedMotion: true, solid: false });
-    emit("overlay-state", { state, label, model: "Whisper Small" });
-  }, { label, state });
+    pills.forEach(([label, state], i) => {
+      const handlers = {};
+      const tauri = {
+        event: { listen: (n, fn) => { (handlers[n] = handlers[n] || []).push(fn); return Promise.resolve(() => {}); } },
+        core: { invoke: () => Promise.resolve(null) },
+      };
+      const emit = (n, payload) => (handlers[n] || []).forEach((fn) => fn({ payload }));
+      const glass = document.createElement("div");
+      glass.className = "pv-glass theme-pill";
+      glass.id = "wn-pill-" + i;
+      const mount = document.createElement("div");
+      mount.className = "pv-ov";
+      glass.appendChild(mount);
+      wall.appendChild(glass);
+      window.mountOverlay(mount, tauri, { autoHide: false });
+      emit("overlay-theme", { theme: "pill", reducedMotion: true, solid: false });
+      emit("overlay-state", { state, label, model: "Whisper Small" });
+    });
+  }, { pills, wallCss });
   await page.waitForTimeout(700);
 }
 
@@ -60,10 +69,24 @@ async function centre(page, selector, block = "center") {
 // Each shot: where to load, what must exist, what to do, what to box. Targets are Playwright selectors.
 const SHOTS = [
   {
+    id: "pill-messages",
+    alt: "Four messages on the pill: Still transcribing, Mic not connected, No sound, and Done but not saved to History",
+    url: "?view=overlays&scheme=light",
+    prepare: (page) => pillShot(page, PILL_MESSAGES, "width:546px;height:380px;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-evenly;padding-left:44px"),
+    needs: ["#wn-pill-3 .ov-label"],
+    clip: "#wn-wall",
+    marks: [
+      { target: "#wn-pill-0 .ov-capsule", title: "You pressed too early", sub: "The last dictation is not finished yet", side: "right" },
+      { target: "#wn-pill-1 .ov-capsule", title: "Your microphone is unplugged", sub: "The pill names the next step", side: "right" },
+      { target: "#wn-pill-2 .ov-capsule", title: "The microphone gives no sound", sub: "No longer called \"No speech heard\"", side: "right" },
+      { target: "#wn-pill-3 .ov-capsule", title: "Your text was pasted", sub: "Only History could not save it", side: "right" },
+    ],
+  },
+  {
     id: "mic-lost-pill",
     alt: "The pill after a microphone drop: it says the speech heard so far is being transcribed",
     url: "?view=overlays&scheme=light",
-    prepare: (page) => pillShot(page, "Mic lost. Saving it", "transcribing"),
+    prepare: (page) => pillShot(page, [["Mic lost. Saving it", "transcribing"]]),
     // the transcribing label is one line with an ellipsis, so a 44-character label is cut in the 220 pt pill; ships once it fits
     needs: [".ov-label", (page) => page.evaluate(() => { const l = document.querySelector(".ov-label"); return l.scrollWidth <= l.clientWidth + 1 || "label is cut off (" + l.scrollWidth + " > " + l.clientWidth + " px)"; })],
     clip: "#wn-wall",
@@ -74,7 +97,7 @@ const SHOTS = [
     id: "copy-failed-pill",
     alt: "The pill after a failed copy: it says the text was saved in History",
     url: "?view=overlays&scheme=light",
-    prepare: (page) => pillShot(page, COPY_FAILED, "error"),
+    prepare: (page) => pillShot(page, [[COPY_FAILED, "error"]]),
     needs: [".ov-label"],
     clip: "#wn-wall",
     marks: [{ target: ".ov-capsule", title: "A busy clipboard no longer loses text", sub: "With History on, it is saved there to copy", side: "below" }],

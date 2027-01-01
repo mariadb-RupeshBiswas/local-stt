@@ -7,6 +7,8 @@ use std::time::Duration;
 // -18 dBFS: audible over speech without startling anyone.
 const AMPLITUDE: f32 = 0.125;
 const FADE_MS: u32 = 10;
+// audio.rs knows the start sound by this pitch.
+pub(crate) const START_HZ: f32 = 880.0;
 // Extra time after the last sample so the device can drain its buffer before the stream drops.
 const DRAIN: Duration = Duration::from_millis(150);
 
@@ -97,9 +99,9 @@ fn pip(freq_hz: f32, ms: u32, rate: u32) -> Vec<f32> {
     out
 }
 
-fn synth(cue: &Cue, rate: u32) -> Vec<f32> {
+pub(crate) fn synth(cue: &Cue, rate: u32) -> Vec<f32> {
     match cue {
-        Cue::Start => pip(880.0, 60, rate),
+        Cue::Start => pip(START_HZ, 60, rate),
         Cue::Stop => pip(660.0, 60, rate),
         Cue::Error => {
             let mut out = pip(330.0, 50, rate);

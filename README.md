@@ -213,7 +213,7 @@ Open the app from the menu bar or tray icon. The same menu has **Copy Last Dicta
 | Use the built-in microphone | With System default, records from the computer's own microphone instead of a Bluetooth headset | Off |
 | Recording style | Pill, Waveform or Minimal | Pill |
 | Live transcription | Shows your words above the pill while you speak (the pasted text is the final, more accurate pass) | On |
-| Sounds | Short start and stop sounds | On |
+| Sounds | A short tone when the microphone starts listening, and one when it stops | On |
 | History | Keep a local history of dictations | On |
 | Keep dictation history, Keep notes | Delete dictations or finished notes older than 1 year, 90, 30 or 7 days; a shorter choice says how many go and asks first | Forever |
 | Start at login | Launch quietly when you log in | Off |

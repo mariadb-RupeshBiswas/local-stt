@@ -3233,7 +3233,7 @@
           disabled: function () { return !!cfg().microphone; },
           onChange: function (v) { patchConfig({ builtin_microphone: v }); }
         }))),
-        settingRow("Sounds", "A short tone when recording starts and stops.", addSync(toggle({
+        settingRow("Sounds", "A short tone when the microphone starts listening, and one when it stops.", addSync(toggle({
           label: "Sounds",
           value: function () { return cfg().sounds; },
           onChange: function (v) { patchConfig({ sounds: v }); }

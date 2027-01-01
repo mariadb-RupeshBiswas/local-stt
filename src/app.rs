@@ -1377,7 +1377,7 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                     last_partial_ms = now;
                     let pcm = r.snapshot_tail(LIVE_TAIL_SECS);
                     // Whisper invents words on silence, so quiet stretches never reach the popover.
-                    if !audio::is_silent(&pcm, audio::SILENCE_RMS) {
+                    if audio::has_enough_voice(&pcm, audio::SILENCE_RMS) {
                         let job = Job::Partial {
                             pcm,
                             opts: transcribe_opts(&cfg),
@@ -1514,9 +1514,6 @@ fn apply(
             } else {
                 None
             };
-            if cfg.sounds {
-                sound::play(sound::Cue::Start);
-            }
             let level_app = app.clone();
             let last = Mutex::new(Instant::now() - Duration::from_secs(1));
             let on_level = Box::new(move |level: f32| {
@@ -1537,7 +1534,7 @@ fn apply(
             s.mic_heard.store(false, Ordering::Relaxed);
             s.mic_opened_ms.store(0, Ordering::Relaxed);
             let opened = Instant::now();
-            match Recorder::start(cfg.microphone.as_deref(), on_level) {
+            match Recorder::start_with_sound(cfg.microphone.as_deref(), cfg.sounds, on_level) {
                 Ok(r) => {
                     let steps = r.open_steps;
                     *recorder = Some(r);
@@ -2030,7 +2027,7 @@ fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) -> 
 const PILL_CHARS: usize = 42;
 
 /// What the pill says when the microphone cannot open: the error when it fits, else its next step in short.
-fn mic_error_label(error: &str) -> &str {
+pub(crate) fn mic_error_label(error: &str) -> &str {
     if error.chars().count() <= PILL_CHARS {
         error
     } else if error.contains("access denied") {
