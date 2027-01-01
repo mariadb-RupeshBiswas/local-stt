@@ -23,9 +23,6 @@ Hear the start sound, then speak: it now plays once the microphone is really lis
 
 ### Under the hood
 
-- The speech tests on GitHub's Mac run on its processor, because its virtual graphics chip needs about a minute
-  per pass. Two of them still run on the graphics chip.
-
 - Release pages on GitHub no longer break every line in the middle, and each has a title that says what it brings.
 
 ## [0.19.0] - 2027-01-01

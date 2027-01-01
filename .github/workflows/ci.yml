@@ -82,16 +82,10 @@ jobs:
         env:
           LOCAL_STT_DATA_DIR: ${{ runner.temp }}/lstt-data
         run: cargo run --locked --release -- fetch-model small
-      # The runner's virtual GPU needs about a minute per pass (15 to 29 minutes in all), its CPU a few seconds.
       - name: Engine integration tests
         env:
           LOCAL_STT_TEST_MODEL: ${{ runner.temp }}/lstt-data/models/ggml-small-q5_1.bin
-          GGML_METAL_DEVICES: "0"
         run: cargo test --locked --release --test engine
-      - name: Engine tests that must also hold on Metal
-        env:
-          LOCAL_STT_TEST_MODEL: ${{ runner.temp }}/lstt-data/models/ggml-small-q5_1.bin
-        run: cargo test --locked --release --test engine -- english_passes_through detecting_the_language
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/voice
