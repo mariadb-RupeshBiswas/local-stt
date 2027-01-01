@@ -391,7 +391,7 @@ fn pick_input(
 }
 
 pub(crate) fn not_connected(name: &str) -> String {
-    format!("{name} is not connected. Pick another in Settings.")
+    format!("{name} is not connected. Pick another microphone in Settings.")
 }
 
 fn build<T>(
@@ -464,7 +464,7 @@ fn describe(err: cpal::Error, system: bool) -> String {
             "System audio recording is not allowed. Allow it in system privacy settings.".into()
         }
         ErrorKind::PermissionDenied => {
-            "Microphone access denied. Allow it in privacy settings.".into()
+            "Microphone access denied. Allow it in system privacy settings.".into()
         }
         ErrorKind::DeviceNotAvailable => format!("{what} not available"),
         ErrorKind::DeviceBusy => format!("{what} is busy in another app"),

@@ -3,6 +3,7 @@
 use crate::app::{transcribe_with_words, Job};
 use crate::engine::{Engine, Opts};
 use crate::recorder::Recorder;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 // What a piece of text depends on; text made for another recording or with other settings is never reused.
@@ -94,10 +95,11 @@ impl Ahead {
     }
 }
 
-/// Hands the recording's next finished piece to the worker, once there is one.
-pub fn send_next(recorder: &mut Recorder, worker: &Sender<Job>, opts: Opts) {
+/// Hands the recording's next finished piece to the worker, once there is one; `wanted` then holds its id.
+pub fn send_next(recorder: &mut Recorder, wanted: &AtomicU64, worker: &Sender<Job>, opts: Opts) {
     let recording = recorder.id;
     if let Some(piece) = recorder.next_piece() {
+        wanted.store(recording, Ordering::SeqCst);
         // A stopped worker shows up at the release, which reports it.
         let _ = worker.send(Job::Ahead {
             recording,
@@ -105,6 +107,13 @@ pub fn send_next(recorder: &mut Recorder, worker: &Sender<Job>, opts: Opts) {
             pcm: piece.pcm,
             opts,
         });
+    }
+}
+
+/// The recording was cancelled or held no speech: queued pieces are skipped and the text so far is dropped.
+pub fn forget(wanted: &AtomicU64, worker: &Sender<Job>) {
+    if wanted.swap(0, Ordering::SeqCst) != 0 {
+        let _ = worker.send(Job::ForgetAhead);
     }
 }
 
@@ -132,9 +141,11 @@ mod tests {
     fn a_long_recording_is_handed_over_piece_by_piece() {
         let (worker, jobs) = std::sync::mpsc::channel();
         let mut recorder = crate::recorder::tests::recorded(vec![0.1; 16_000 * 65], 1, 16_000);
+        let wanted = AtomicU64::new(0);
         for _ in 0..4 {
-            send_next(&mut recorder, &worker, key(0, "auto", None).opts);
+            send_next(&mut recorder, &wanted, &worker, key(0, "auto", None).opts);
         }
+        assert_eq!(wanted.load(Ordering::SeqCst), recorder.id);
         let mut next = 0;
         for job in jobs.try_iter() {
             let Job::Ahead {
@@ -150,6 +161,20 @@ mod tests {
             next += pcm.len();
         }
         assert!(next > crate::engine::WINDOW && 16_000 * 65 - next <= crate::engine::WINDOW);
+    }
+
+    #[test]
+    fn a_cancel_drops_early_text_once_and_only_when_there_was_some() {
+        let (worker, jobs) = std::sync::mpsc::channel();
+        let wanted = AtomicU64::new(0);
+        forget(&wanted, &worker);
+        assert!(jobs.try_recv().is_err());
+        wanted.store(7, Ordering::SeqCst);
+        forget(&wanted, &worker);
+        assert_eq!(wanted.load(Ordering::SeqCst), 0);
+        assert!(matches!(jobs.try_recv(), Ok(Job::ForgetAhead)));
+        forget(&wanted, &worker);
+        assert!(jobs.try_recv().is_err());
     }
 
     #[test]

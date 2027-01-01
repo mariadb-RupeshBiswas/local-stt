@@ -15,7 +15,7 @@ Sections:
 
 | Component | Licence | Source |
 |---|---|---|
-| whisper.cpp (vendored in `vendor/whisper.cpp`, includes ggml) | MIT | https://github.com/ggml-org/whisper.cpp |
+| whisper.cpp (vendored in `vendor/whisper.cpp`, includes ggml; main source edited at build time by `build.rs`) | MIT | https://github.com/ggml-org/whisper.cpp |
 | llama.cpp, libllama only (vendored in `vendor/llama.cpp`) | MIT | https://github.com/ggml-org/llama.cpp |
 | sherpa-onnx 1.13.8 (prebuilt static libraries, macOS arm64 and Windows x64 only) | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
 | ONNX Runtime (static, inside the sherpa-onnx archive) | MIT | https://github.com/microsoft/onnxruntime |

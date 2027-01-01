@@ -201,6 +201,27 @@ const calls = (page) => page.evaluate(() => window.__calls.slice());
   await ctx.close();
 }
 
+// ---------- overlay: no label is cut off ----------
+{
+  const { page, ctx } = await open("?view=overlays&scheme=light");
+  const live = page.locator(".pv-live").first();
+  // the texts of app.rs that ask for something, and the longest it allows (PILL_CHARS)
+  const labels = [["transcribing", "Still transcribing"], ["error", "Mic access denied. Check privacy settings"], ["error", "Mic not connected. Pick one in Settings"],
+    ["error", "No sound. Check the mic and its permission"], ["warning", "Done, but not saved to History"]];
+  for (const theme of ["pill", "waveform"]) {
+    await live.getByRole("button", { name: theme, exact: true }).click();
+    // the preview glass is 220 px for every theme; the app's waveform window is 260 px
+    await live.locator(".pv-glass").evaluate((n, width) => { n.style.width = width; }, theme === "waveform" ? "260px" : "");
+    for (const [state, label] of labels) {
+      await page.evaluate((p) => window.__pill.emit("overlay-state", p), { state, label });
+      await page.waitForTimeout(300);
+      const box = await live.locator(".ov-label").evaluate((n) => ({ text: n.textContent, width: [n.scrollWidth, n.clientWidth], height: [n.scrollHeight, n.clientHeight] }));
+      check(theme + " shows all of: " + label, box.text === label && box.width[0] <= box.width[1] && box.height[0] <= box.height[1] + 1, box); // one line rounds up by a pixel
+    }
+  }
+  await ctx.close();
+}
+
 // ---------- overlay: hands-free label ----------
 {
   const { page, ctx, errors } = await open("?view=overlays&scheme=light");
@@ -2381,6 +2402,14 @@ const waitRow = (page, id, state, timeout = 12000) => page.waitForSelector('.ob-
   const { page, ctx } = await obOpen("&downloading=small&dlms=150");
   await obPrimary(page).click();
   check("a download already running at launch is followed, not restarted", (await waitRow(page, "download", "done", 15000)) && !(await calls(page)).some((c) => c.startsWith("choose_model")), await calls(page));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await obOpen("&disk=full");
+  await obBtn(page, "Skip Setup").click();
+  await page.waitForTimeout(300);
+  const said = await page.locator(".toast").textContent();
+  check("setup closes when the settings file cannot be written, and says so", !(await page.locator(".ob").isVisible()) && said.startsWith("Couldn't save: the settings file"), said);
   await ctx.close();
 }
 {

@@ -3788,6 +3788,12 @@
         closeOnboarding();
         toast("local-stt lives in the " + trayPlace());
       }).catch(function (err) {
+        // only a name problem can be fixed on step 1; a full disk must not lock the user in setup
+        if (/^the settings file/.test(errText(err))) {
+          closeOnboarding();
+          toast("Couldn't save: " + errText(err));
+          return;
+        }
         OB.nameError = errText(err);
         obGo(1);
       });
