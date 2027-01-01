@@ -6,6 +6,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2027-01-01
+
 ### Changed
 
 - Faster dictation with Spoken language on Auto-detect (the default): Whisper read your audio twice, once
@@ -13,23 +15,23 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   short dictation takes 0.45 s instead of 0.80 s, with the same text.
 - Long dictations: each finished 30 s is transcribed while you still speak, so letting go waits only for
   the last part: 0.8 s instead of about 4 s for a minute and a half with Whisper Medium on an M4 Pro. The text
-  is the same as before. Nothing extra is recorded or kept.
+  is the same as before. Nothing extra is recorded, and cancelling drops what was transcribed early.
 
 ### Fixed
 
-- Windows: the speech engine and the summary engine were compiled without optimization, in every release so
-  far. On a 4-thread processor without a graphics chip, 11 s of speech now take 1.0 s instead of 11.3 s with
+- Windows: the speech engine and the summary engine were compiled without optimization in earlier releases.
+  On a 4-thread processor without a graphics chip, 11 s of speech now take 1.0 s instead of 11.3 s with
   Whisper Base and 4.0 s instead of 46.0 s with Whisper Small. The build stops if the optimization is ever lost again.
 - Pressing the shortcut while the last dictation is still being transcribed did nothing, and the next sentence
-  was lost. The pill now says "Still transcribing. Try again", with the error sound.
+  was lost. The pill now says "Still transcribing", with the error sound.
 - Microphone problems say what to do: a denied or unplugged microphone no longer ends as "Microphone
   unavailable", and a microphone that gives no signal at all is no longer called "No speech heard".
-- A setting that cannot be saved (full disk, locked file) goes back to what it was and says so, instead of being
-  forgotten at the next start. A dictation that cannot be added to History says so too.
+- A setting or shortcut that cannot be saved (full disk, locked file) goes back to what it was and says so,
+  instead of being forgotten at the next start. A dictation that cannot be added to History says so on the pill.
 - A cancelled recording left the hidden pill drawing its level and timer until the next dictation.
 - History: with a few very long dictations the whole file was written again after every dictation.
-- macOS: switching off Accessibility while local-stt runs removes its keyboard listener at once, so it can never
-  hold up the keyboard.
+- macOS: when Accessibility is switched off while local-stt runs, its keyboard listener stops within a few
+  seconds until you allow it again. A recording in progress ends and keeps its words.
 - Windows: the setup says where Windows 11 hides a new tray icon, and the paste keystroke carries the scan code
   that remote desktops and virtual machines read.
 - CI: runs whose macOS job never got a runner are re-run again. The Mac wheel check that depends on that job

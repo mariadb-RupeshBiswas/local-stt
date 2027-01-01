@@ -86,6 +86,7 @@
   <h1>What's new</h1>
   <p class="lead">Every release in plain words: what changed and how it helps you. Newest first. <a href="whats-new.xml">Subscribe with the Atom feed</a>.</p>
   <ul class="jump" aria-label="Releases on this page">
+    <li><a href="#v0-19-0">0.19.0</a></li>
     <li><a href="#v0-18-1">0.18.1</a></li>
     <li><a href="#v0-18-0">0.18.0</a></li>
     <li><a href="#v0-17-0">0.17.0</a></li>
@@ -94,6 +95,30 @@
     <li><a href="#v0-14-7">0.14.7</a></li>
     <li><a href="#earlier">Earlier releases</a></li>
   </ul>
+  <article class="release" id="v0-19-0" aria-labelledby="h-0-19-0">
+    <div class="meta">
+      <span class="ver">0.19.0</span>
+      <time datetime="2027-01-01">1 Jan 2027</time>
+    </div>
+    <h2 id="h-0-19-0">Much faster dictation, above all on Windows</h2>
+    <p class="lead">Let go of the shortcut and your words are there sooner. The text is the same as before; only the waiting is shorter.</p>
+    <h3>Improved</h3>
+    <ul>
+      <li><strong>Windows PCs without a usable graphics chip: about 11 times faster.</strong> Earlier Windows versions were compiled without optimization, a mistake in our build. On a 4-thread test machine, 11 seconds of speech now take 1.0 second with Whisper Base instead of 11.3, and 4.0 seconds with Whisper Small instead of 46. Note summaries come from the same corrected build.</li>
+      <li><strong>Auto-detect reads your voice once, not twice.</strong> With Spoken language on Auto-detect, the default, a short dictation with Whisper Medium takes 0.45 seconds on an Apple M4 Pro, down from 0.80. Windows gains as well.</li>
+      <li><strong>Long dictations no longer pile up.</strong> Each finished 30 seconds is transcribed while you are still speaking, so letting go waits only for the last part: 0.8 seconds instead of about 4 for a minute and a half (Whisper Medium, M4 Pro).</li>
+    </ul>
+    <h3>Fixed</h3>
+    <ul>
+      <li>Pressing the shortcut while the last dictation was still being transcribed did nothing, and your next sentence was lost. The pill now says &ldquo;Still transcribing&rdquo;.</li>
+      <li>Microphone problems say what to do: allow it in privacy settings, pick another one, or check the microphone when it gives no sound at all.</li>
+      <li>A setting that cannot be saved, for example on a full disk, goes back to what it was and tells you. A dictation that cannot be added to History says so on the pill.</li>
+      <li>After a cancelled recording the hidden pill kept working in the background until the next dictation.</li>
+      <li>Mac: when you switch off Accessibility while local-stt runs, its keyboard listener stops within a few seconds, and a recording in progress keeps its words.</li>
+      <li>Windows: setup tells you where Windows 11 hides a new tray icon.</li>
+    </ul>
+  </article>
+
   <article class="release" id="v0-18-1" aria-labelledby="h-0-18-1">
     <div class="meta">
       <span class="ver">0.18.1</span>
