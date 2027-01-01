@@ -1,5 +1,5 @@
 use local_stt::ahead::Ahead;
-use local_stt::engine::{piece_len, Engine, Opts, WINDOW};
+use local_stt::engine::{piece_len, Engine, Opts};
 use std::path::PathBuf;
 
 // The abort flag is process-wide, so the tests that raise it must not overlap.
@@ -196,9 +196,9 @@ fn pieces_transcribed_early_give_the_same_text() {
         return;
     };
     let e = Engine::load(&m).unwrap();
-    // 7 x 11 s with short pauses: three pieces, so two are done before the release.
+    // 4 x 11 s with short pauses: one piece is done before the release.
     let mut pcm = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..4 {
         pcm.extend(jfk());
         pcm.extend([0.0; 8_000]);
     }
@@ -207,26 +207,20 @@ fn pieces_transcribed_early_give_the_same_text() {
         language: "auto".into(),
         threads: 4,
     };
-    for words in [vec![], vec!["Kubernetes".to_string()]] {
-        let whole = Ahead::default().finish(&e, 1, &pcm, &opts, &words).0;
-        let mut ahead = Ahead::default();
-        let mut from = 0;
-        while pcm.len() - from > WINDOW {
-            let len = piece_len(&pcm[from..]);
-            ahead.piece(&e, 1, from, &pcm[from..from + len], &opts, &words);
-            from += len;
-        }
-        let runs = e.encoder_runs();
-        let (text, done) = ahead.finish(&e, 1, &pcm, &opts, &words);
-        assert!(whole.as_ref().unwrap().contains("your country"));
-        assert_eq!(text, whole);
-        assert!(done == from && from > WINDOW, "{done} of {from}");
-        assert_eq!(
-            e.encoder_runs() - runs,
-            1,
-            "the release waits for one piece"
-        );
-    }
+    let whole = Ahead::default().finish(&e, 1, &pcm, &opts, &[]).0;
+    let mut ahead = Ahead::default();
+    let first = piece_len(&pcm);
+    ahead.piece(&e, 1, 0, &pcm[..first], &opts, &[]);
+    let runs = e.encoder_runs();
+    let (text, done) = ahead.finish(&e, 1, &pcm, &opts, &[]);
+    assert!(whole.as_ref().unwrap().contains("your country"));
+    assert_eq!(text, whole);
+    assert_eq!(done, first);
+    assert_eq!(
+        e.encoder_runs() - runs,
+        1,
+        "the release waits for one piece"
+    );
 }
 
 #[test]

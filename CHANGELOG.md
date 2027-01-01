@@ -20,8 +20,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Windows: the speech engine and the summary engine were compiled without optimization in earlier releases.
-  On a 4-thread processor without a graphics chip, 11 s of speech now take 1.0 s instead of 11.3 s with
-  Whisper Base and 4.0 s instead of 46.0 s with Whisper Small. The build stops if the optimization is ever lost again.
+  On 4-thread test machines without a graphics chip, 11 s of speech now take 1.0 to 1.5 s instead of 11.3 s with
+  Whisper Base and 4.0 to 5.8 s instead of 46 s with Whisper Small. The build stops if the optimization is ever
+  lost again.
 - Pressing the shortcut while the last dictation is still being transcribed did nothing, and the next sentence
   was lost. The pill now says "Still transcribing", with the error sound.
 - Microphone problems say what to do: a denied or unplugged microphone no longer ends as "Microphone

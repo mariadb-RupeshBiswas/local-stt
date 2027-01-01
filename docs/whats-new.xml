@@ -13,7 +13,7 @@
     <link rel="alternate" type="text/html" href="https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-19-0"/>
     <id>https://mariadb-rupeshbiswas.github.io/local-stt/whats-new.html#v0-19-0</id>
     <updated>2027-01-01T18:00:00Z</updated>
-    <summary>Windows PCs without a usable graphics chip transcribe about 11 times faster, Auto-detect reads your voice once instead of twice, and long dictations are transcribed while you still speak. The text stays the same. Also: clearer microphone errors, and a notice when you press too early or something cannot be saved.</summary>
+    <summary>Windows PCs without a usable graphics chip transcribe 8 to 11 times faster, Auto-detect reads your voice once instead of twice, and long dictations are transcribed while you still speak. The text stays the same. Also: clearer microphone errors, and a notice when you press too early or something cannot be saved.</summary>
   </entry>
   <entry>
     <title>0.18.1: speech and summary engines updated</title>

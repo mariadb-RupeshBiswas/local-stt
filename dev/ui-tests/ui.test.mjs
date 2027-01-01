@@ -207,7 +207,7 @@ const calls = (page) => page.evaluate(() => window.__calls.slice());
   const live = page.locator(".pv-live").first();
   // the texts of app.rs that ask for something, and the longest it allows (PILL_CHARS)
   const labels = [["transcribing", "Still transcribing"], ["error", "Mic access denied. Check privacy settings"], ["error", "Mic not connected. Pick one in Settings"],
-    ["error", "No sound. Check the mic and its permission"], ["warning", "Done, but not saved to History"]];
+    ["error", "No sound. Check the mic and its permission"], ["error", "Mic blocked in Windows privacy settings"], ["warning", "Done, but not saved to History"]];
   for (const theme of ["pill", "waveform"]) {
     await live.getByRole("button", { name: theme, exact: true }).click();
     // the preview glass is 220 px for every theme; the app's waveform window is 260 px
@@ -1064,7 +1064,10 @@ for (const dark of [false, true]) {
   check("Accessibility row says Not allowed and how to fix a stale switch", (await row.locator(".tag").textContent()) === "Not allowed" && (await row.locator(".srow-desc").textContent()).includes("minus button and add it again"));
   await row.locator(".btn", { hasText: "Open Settings" }).click();
   check("Open Settings asks the app to open the pane", (await calls(page)).includes("open_accessibility_settings"));
-  await page.evaluate(() => window.__emit("permissions-changed", {}));
+  await page.evaluate(() => window.__emit("permissions-changed", false));
+  await page.waitForTimeout(200);
+  check("a lost permission is announced as lost", (await page.locator(".sr-only[role=status]").textContent()).startsWith("Accessibility was switched off"));
+  await page.evaluate(() => window.__emit("permissions-changed", true));
   await page.waitForTimeout(200);
   check("a granted permission is announced", (await page.locator(".sr-only[role=status]").textContent()).startsWith("Accessibility is allowed"));
   const reinstall = page.locator(".srow", { has: page.locator(".srow-title", { hasText: /^Reinstall$/ }) }).locator(".btn");

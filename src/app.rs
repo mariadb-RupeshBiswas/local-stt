@@ -1187,13 +1187,13 @@ fn watch_accessibility(app: AppHandle, mut trusted: bool) {
                 diag::log("accessibility: allowed now; keyboard hook restarted");
                 install_hook(&app);
                 refresh_tray(&app);
-                let _ = app.emit("permissions-changed", ());
+                let _ = app.emit("permissions-changed", true);
             }
             TrustChange::Lost => {
                 diag::log("accessibility: no longer allowed; keyboard hook removed");
                 let _ = lock(&shared(&app).ctrl).send(Msg::KeysLost);
                 set_tray_problem(&app, "allow Accessibility in System Settings");
-                let _ = app.emit("permissions-changed", ());
+                let _ = app.emit("permissions-changed", false);
             }
             TrustChange::Same => {}
         }
@@ -1612,11 +1612,7 @@ fn apply(
                     machine.on(Input::TranscribeDone, now);
                     if silent && crate::meeting::mic_blocked() {
                         diag::log("microphone blocked by Windows privacy settings");
-                        fail(
-                            app,
-                            "Microphone blocked in Windows privacy settings",
-                            cfg.sounds,
-                        );
+                        fail(app, "Mic blocked in Windows privacy settings", cfg.sounds);
                     } else {
                         if !silent {
                             diag::log(&format!(
@@ -1798,9 +1794,16 @@ fn deliver(app: &AppHandle, result: Result<String, String>, duration_ms: u64, sa
     );
     let _ = app.emit("insights-changed", ());
     show_paste_result(app, &cfg, done, salvaged);
-    if done.pasted && cfg.save_history && !recorded {
-        show_overlay(app, "warning", "Done, but not saved to History", None);
-        hide_overlay_after(app, 3_000);
+    if cfg.save_history && !recorded {
+        if done.pasted {
+            show_overlay(app, "warning", "Done, but not saved to History", None);
+            hide_overlay_after(app, 3_000);
+        } else {
+            // The pill already says why nothing was pasted, which matters more right now.
+            let message =
+                "The last dictation could not be saved to History. Check the free disk space.";
+            let _ = app.emit("notice", json!({ "message": message }));
+        }
     }
 }
 
@@ -2024,7 +2027,7 @@ fn record(cfg: &Config, model: &str, text: &str, duration_ms: u64, ok: bool) -> 
 }
 
 // Two lines of the pill; dev/ui-tests measures the longest label.
-const PILL_CHARS: usize = 45;
+const PILL_CHARS: usize = 42;
 
 /// What the pill says when the microphone cannot open: the error when it fits, else its next step in short.
 fn mic_error_label(error: &str) -> &str {

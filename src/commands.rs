@@ -109,10 +109,6 @@ pub async fn set_config(
     let next = merge_patch(&before, &patch)?;
     // Saved first, so a file that cannot be written deletes and switches nothing.
     let saved = state.try_update_config(|c| *c = next.clone())?;
-    let undo = |e: String| {
-        state.update_config(|c| *c = before.clone());
-        e
-    };
     if next.autostart != before.autostart {
         // Turning this on may install the app (copy, codesign), which must not freeze the window.
         let enable = next.autostart;
@@ -121,14 +117,19 @@ pub async fn set_config(
             .map_err(|e| format!("start at login failed: {e}"))
             .and_then(|set| set)
             .inspect_err(|e| diag::log(&format!("start at login failed: {e}")))
-            .map_err(undo)?;
+            .inspect_err(|_| {
+                state.update_config(|c| c.autostart = before.autostart);
+            })?;
         diag::log(&format!("start at login: {note}"));
         let _ = tauri::Emitter::emit(&app, "notice", json!({ "message": note }));
     }
     if before.save_history && !next.save_history {
         // "Off" means nothing kept on disk, not just nothing new.
         history::clear(&paths::history_path())
-            .map_err(|e| undo(format!("cannot delete history: {e}")))?;
+            .map_err(|e| format!("cannot delete history: {e}"))
+            .inspect_err(|_| {
+                state.update_config(|c| c.save_history = before.save_history);
+            })?;
         let _ = tauri::Emitter::emit(&app, "history-changed", ());
     }
     if before.word_insights && !next.word_insights {

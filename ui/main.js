@@ -4703,9 +4703,11 @@
       reloadState();
     });
 
-    subscribe("permissions-changed", function () {
+    subscribe("permissions-changed", function (allowed) {
       reloadState();
-      announce("Accessibility is allowed. The shortcut works now.");
+      announce(allowed === false
+        ? "Accessibility was switched off. The shortcut stops until you allow it again."
+        : "Accessibility is allowed. The shortcut works now.");
     });
 
     subscribe("history-changed", function () {
