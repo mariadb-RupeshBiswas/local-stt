@@ -20,9 +20,7 @@ fn main() {
         cfg.define("GGML_VULKAN", "ON");
     }
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
-    if let Some(flag) = msvc_unwind_flag() {
-        cfg.cxxflag(flag);
-    }
+    msvc_release_flags(&mut cfg);
     let dst = cfg.build();
     assert_optimized(&dst);
 
@@ -143,6 +141,16 @@ fn main() {
         .expect("tauri build step failed");
 }
 
+// The cmake crate replaces CMake's Release flags on MSVC and leaves the optimization out (rust-lang/cmake-rs#240).
+fn msvc_release_flags(cfg: &mut cmake::Config) {
+    if let Some(unwind) = msvc_unwind_flag() {
+        cfg.cxxflag(unwind);
+        for flag in ["/O2", "/Ob2", "/DNDEBUG"] {
+            cfg.cflag(flag).cxxflag(flag);
+        }
+    }
+}
+
 // The cmake crate drops CMake's own /EHsc, and without it a C++ throw never releases the locks it passes.
 fn msvc_unwind_flag() -> Option<&'static str> {
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
@@ -181,9 +189,7 @@ fn link_llama(whisper_dst: &std::path::Path) {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("llama");
     let ggml_dir = whisper_dst.join("lib").join("cmake").join("ggml");
     let mut cfg = cmake::Config::new("vendor/llama.cpp");
-    if let Some(flag) = msvc_unwind_flag() {
-        cfg.cxxflag(flag);
-    }
+    msvc_release_flags(&mut cfg);
     let dst = cfg
         .out_dir(&out)
         .define("BUILD_SHARED_LIBS", "OFF")
