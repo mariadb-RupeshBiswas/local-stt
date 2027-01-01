@@ -21,10 +21,10 @@ fn sample_pcm() -> Vec<f32> {
     pcm
 }
 
-fn median_ms(engine: &Engine, pcm: &[f32], threads: u32) -> (u128, usize, String) {
+fn median_ms(engine: &Engine, pcm: &[f32], threads: u32, language: &str) -> (u128, usize, String) {
     let opts = Opts {
         translate: false,
-        language: "en".into(),
+        language: language.into(),
         threads,
     };
     let chars = engine
@@ -99,9 +99,11 @@ fn main() {
             .to_string_lossy();
         let engine = Engine::load(std::path::Path::new(model)).expect("model did not load");
         for &threads in &counts {
-            let (ms, chars, busy) = median_ms(&engine, &pcm, threads);
+            let (ms, chars, busy) = median_ms(&engine, &pcm, threads, "en");
+            // The app's default: the language is detected first.
+            let (auto_ms, _, _) = median_ms(&engine, &pcm, threads, "auto");
             let stop = preview_stop_ms(&engine, &pcm, threads);
-            println!("bench: {name} threads={threads} transcribe_ms={ms} chars={chars} cores_busy={busy} preview_stop_ms={stop}");
+            println!("bench: {name} threads={threads} transcribe_ms={ms} auto_ms={auto_ms} chars={chars} cores_busy={busy} preview_stop_ms={stop}");
         }
     }
 }

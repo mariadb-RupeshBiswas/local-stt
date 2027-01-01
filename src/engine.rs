@@ -35,6 +35,7 @@ extern "C" {
         out_len: c_int,
     ) -> c_int;
     fn lstt_free(ctx: *mut c_void);
+    fn lstt_encoder_runs(ctx: *mut c_void) -> c_int;
     fn lstt_set_abort(on: c_int);
     fn lstt_gpu_off();
     fn lstt_gpu_name(out: *mut c_char, out_len: c_int) -> c_int;
@@ -263,6 +264,12 @@ impl Engine {
             return Err(format!("could not load model: {}", model.display()));
         }
         Ok(Engine { ctx })
+    }
+
+    /// Encoder passes since the model loaded: the slow part of a dictation, counted for tests and the bench.
+    pub fn encoder_runs(&self) -> i32 {
+        // SAFETY: ctx came from lstt_load and is non-null while self lives.
+        unsafe { lstt_encoder_runs(self.ctx) }
     }
 
     pub fn transcribe(&self, pcm_16k: &[f32], opts: &Opts) -> Result<String, String> {
