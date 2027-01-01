@@ -159,8 +159,7 @@ fn msvc_unwind_flag() -> Option<&'static str> {
     msvc.then_some("/EHs")
 }
 
-// Language detection encodes the first 30 s, then whisper.cpp encodes them again; these edits keep the first
-// result (ggml-org/whisper.cpp#3954, still open). Each text must match exactly once.
+// whisper.cpp encodes the first 30 s once to detect the language and once more to transcribe; these edits reuse the first (ggml-org/whisper.cpp#3954).
 const WHISPER_EDITS: [(&str, &str); 3] = [
     (
         "    // auto-detect language if not specified\n",

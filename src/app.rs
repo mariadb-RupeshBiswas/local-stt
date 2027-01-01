@@ -1,5 +1,6 @@
 //! Tauri wiring: tray, windows, hotkey controller, transcription worker.
 
+use crate::ahead::Ahead;
 use crate::config::{self, Config, OverlayPos, Theme};
 use crate::engine::{Engine, Opts};
 use crate::hotkey::{self, HotkeyEvent};
@@ -42,6 +43,13 @@ pub enum Job {
         opts: Opts,
         session: u64,
     },
+    /// A finished piece of the recording in progress, transcribed before the release (`ahead.rs`).
+    Ahead {
+        recording: u64,
+        from: usize,
+        pcm: Vec<f32>,
+        opts: Opts,
+    },
     Load(PathBuf, ModelId),
     /// An edit-selection instruction: a plain pass, no words list, nothing kept.
     EditInstruction {
@@ -56,6 +64,7 @@ pub enum Job {
         queued: Instant,
         /// The microphone died mid-recording; the keys may still be held.
         salvaged: bool,
+        recording: u64,
     },
     /// One pause-to-pause piece of a note's channel; runs only when no dictation job waits.
     NoteSegment {
@@ -1298,8 +1307,9 @@ fn spawn_controller(app: AppHandle, rx: Receiver<Msg>) {
                 mic_warned_at = None;
                 mic_warning_cleared = false;
             }
-            if let (Some(r), Some(since)) = (recorder.as_ref(), machine.recording_since()) {
+            if let (Some(r), Some(since)) = (recorder.as_mut(), machine.recording_since()) {
                 let cfg = shared(&app).config();
+                crate::ahead::send_next(r, &lock(&shared(&app).worker), transcribe_opts(&cfg));
                 let s = shared(&app);
                 let opened = s.mic_opened_ms.load(Ordering::Relaxed);
                 let heard = s.mic_heard.load(Ordering::Relaxed);
@@ -1530,6 +1540,7 @@ fn apply(
             if cfg.sounds && !lost {
                 sound::play(sound::Cue::Stop);
             }
+            let recording = r.id;
             let rec: Recording = r.stop();
             let rms = audio::rms(&rec.samples_16k);
             diag::log(&format!(
@@ -1593,6 +1604,7 @@ fn apply(
                 duration_ms: rec.duration_ms,
                 queued: Instant::now(),
                 salvaged: lost,
+                recording,
             };
             shared(app).final_pending.store(true, Ordering::SeqCst);
             // Stop a preview already running, so the final pass starts at once.
@@ -2040,6 +2052,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
         // Note segments that failed to decode, counted until the note finishes.
         let mut segment_failures = 0u32;
         let mut logged_no_engine = false;
+        let mut ahead = Ahead::default();
         loop {
             let job = match rx.try_recv() {
                 Ok(job @ (Job::NoteSegment { .. } | Job::NoteFinish { .. })) => {
@@ -2078,6 +2091,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                                 started.elapsed().as_millis()
                             ));
                             engine = Some(e);
+                            ahead = Ahead::default();
                             // A new model's speed is unknown until it runs once.
                             shared(&app).pass_ms.store(0, Ordering::SeqCst);
                             shared(&app).prev_pass_ms.store(0, Ordering::SeqCst);
@@ -2098,13 +2112,24 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     };
                     let _ = reply.send(result);
                 }
+                Job::Ahead {
+                    recording,
+                    from,
+                    pcm,
+                    opts,
+                } => {
+                    let vocabulary = shared(&app).config().vocabulary;
+                    if let Some(e) = engine.as_ref() {
+                        ahead.piece(e, recording, from, &pcm, &opts, &vocabulary);
+                    }
+                }
                 Job::Partial { pcm, opts, session } => {
                     let skip = shared(&app).final_pending.load(Ordering::SeqCst);
                     let vocabulary = shared(&app).config().vocabulary;
                     let started = Instant::now();
                     let text = match (skip, engine.as_ref()) {
                         (false, Some(e)) => {
-                            transcribe_with_words(e, &pcm, &opts, &vocabulary, true).ok()
+                            transcribe_with_words(e, &pcm, &opts, &vocabulary, None).ok()
                         }
                         _ => None,
                     };
@@ -2121,6 +2146,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     duration_ms,
                     queued,
                     salvaged,
+                    recording,
                 } => {
                     let started = Instant::now();
                     let cpu_before = crate::power::cpu_time();
@@ -2129,30 +2155,33 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                         mine = crate::notes::myvoice::Profile::default();
                     }
                     let vocabulary = shared(&app).config().vocabulary;
-                    let result = match engine.as_ref() {
-                        Some(e) => transcribe_with_words(e, &pcm, &opts, &vocabulary, false),
-                        None => {
-                            Err("No model loaded yet. Open local-stt to download one.".to_string())
-                        }
+                    let early = std::mem::take(&mut ahead);
+                    let (result, done) = match engine.as_ref() {
+                        Some(e) => early.finish(e, recording, &pcm, &opts, &vocabulary),
+                        None => (
+                            Err("No model loaded yet. Open local-stt to download one.".to_string()),
+                            0,
+                        ),
                     };
                     // Only sizes and timings; the words themselves never reach the log.
                     if let Ok(text) = &result {
                         let took = started.elapsed();
-                        record_pass(&app, took, pcm.len() as u64 / 16);
+                        record_pass(&app, took, (pcm.len() - done) as u64 / 16);
                         // A low figure against the thread count means a starved or throttled CPU.
                         let busy = cpu_before
                             .zip(crate::power::cpu_time())
                             .and_then(|(a, b)| crate::power::cores_busy(b.saturating_sub(a), took))
                             .map_or_else(|| "-".to_string(), |c| format!("{c:.1}"));
                         diag::log(&format!(
-                            "transcribed {:.1} s of audio in {} ms after {} ms waiting ({} characters, {} threads, {} cores busy, {})",
+                            "transcribed {:.1} s of audio in {} ms after {} ms waiting ({} characters, {} threads, {} cores busy, {}, {:.1} s done early)",
                             duration_ms as f64 / 1000.0,
                             took.as_millis(),
                             started.duration_since(queued).as_millis(),
                             text.chars().count(),
                             opts.threads,
                             busy,
-                            crate::power::supply().describe()
+                            crate::power::supply().describe(),
+                            done as f64 / 16_000.0
                         ));
                     }
                     shared(&app).final_pending.store(false, Ordering::SeqCst);
@@ -2275,26 +2304,28 @@ fn echo_action(echoed: bool, preview: bool) -> Echo {
 }
 
 /// A dictation pass with the user's words list as Whisper's spelling hint; a transcript that only repeats the list is decoded again without it.
-fn transcribe_with_words(
+/// `done` is the part a final pass may skip, in samples, and its raw text; None marks a live preview.
+pub(crate) fn transcribe_with_words(
     engine: &Engine,
     pcm: &[f32],
     opts: &Opts,
     vocabulary: &[String],
-    preview: bool,
+    done: Option<(usize, &str)>,
 ) -> Result<String, String> {
     let entries = crate::format::prompt_entries(vocabulary);
     let prompt = crate::format::vocabulary_prompt(vocabulary);
-    let result = match (prompt.as_deref(), preview) {
-        (Some(hint), false) => engine.transcribe_hinted(pcm, opts, hint),
-        (Some(hint), true) => engine.transcribe_preview_hinted(pcm, opts, hint),
-        (None, false) => engine.transcribe(pcm, opts),
-        (None, true) => engine.transcribe_preview(pcm, opts),
+    let result = match (prompt.as_deref(), done) {
+        (hint, Some((samples, before))) => {
+            engine.transcribe_after(before, &pcm[samples..], opts, hint)
+        }
+        (Some(hint), None) => engine.transcribe_preview_hinted(pcm, opts, hint),
+        (None, None) => engine.transcribe_preview(pcm, opts),
     };
     let echoed = match (&result, prompt.as_deref()) {
         (Ok(text), Some(_)) => crate::format::echoes_prompt(text, &entries),
         _ => false,
     };
-    match echo_action(echoed, preview) {
+    match echo_action(echoed, done.is_none()) {
         Echo::Keep => result,
         Echo::Drop => Ok(String::new()),
         Echo::Redecode => {

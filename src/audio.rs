@@ -22,14 +22,23 @@ pub fn resample_linear(input: &[f32], from_hz: u32, to_hz: u32) -> Vec<f32> {
     if input.is_empty() || from_hz == 0 || to_hz == 0 || from_hz == to_hz {
         return input.to_vec();
     }
-    let ratio = from_hz as f64 / to_hz as f64;
     let out_len = (input.len() as f64 * to_hz as f64 / from_hz as f64).round() as usize;
+    resample_part(input, 0, from_hz as f64 / to_hz as f64, 0..out_len)
+}
+
+/// Output samples `range` of a longer recording whose input is given from index `base` on, the same values the whole gives.
+pub fn resample_part(
+    input: &[f32],
+    base: usize,
+    ratio: f64,
+    range: std::ops::Range<usize>,
+) -> Vec<f32> {
     let last = input.len() - 1;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
+    let mut out = Vec::with_capacity(range.len());
+    for i in range {
         let pos = i as f64 * ratio;
-        let idx = (pos as usize).min(last);
-        let frac = (pos - idx as f64) as f32;
+        let idx = (pos as usize - base).min(last);
+        let frac = (pos - (base + idx) as f64) as f32;
         let next = input[(idx + 1).min(last)];
         out.push(input[idx] + (next - input[idx]) * frac);
     }

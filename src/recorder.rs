@@ -1,9 +1,10 @@
 //! Microphone or system-audio capture on a dedicated thread.
 
-use crate::audio::{resample_linear, to_mono};
+use crate::audio::{resample_linear, resample_part, to_mono};
+use crate::engine::{piece_len, WINDOW};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, InterfaceType, SampleFormat, SizedSample, I24, U24};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -44,6 +45,19 @@ pub struct Recorder {
     rate: u32,
     // The default output the system tap listens to; None for a microphone or when it cannot be read.
     output_id: Option<String>,
+    /// Tells this run's recordings apart.
+    pub id: u64,
+    // 16 kHz samples next_piece has returned so far.
+    handed_out: usize,
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A stretch of the recording in progress that nothing said later can change.
+pub struct Piece {
+    /// 16 kHz samples before it.
+    pub from: usize,
+    pub pcm: Vec<f32>,
 }
 
 impl Recorder {
@@ -98,6 +112,8 @@ impl Recorder {
             channels,
             rate,
             output_id,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            handed_out: 0,
         })
     }
 
@@ -125,6 +141,25 @@ impl Recorder {
             tail(&guard, self.channels, self.rate, secs).to_vec()
         };
         finish(copied, self.channels, self.rate).samples_16k
+    }
+
+    /// The next finished piece, cut where the engine cuts a long clip; None until more than one window waits.
+    pub fn next_piece(&mut self) -> Option<Piece> {
+        let from = self.handed_out;
+        let ratio = self.rate as f64 / TARGET_HZ as f64;
+        let first = (from as f64 * ratio) as usize;
+        // The last output sample reads two input frames; the engine cuts only past one full window.
+        let end = ((from + WINDOW) as f64 * ratio) as usize + 2;
+        let channels = self.channels.max(1) as usize;
+        let copied: Vec<f32> = {
+            let guard = self.samples.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(first * channels..end * channels)?.to_vec()
+        };
+        let mono = to_mono(&copied, self.channels);
+        let mut pcm = resample_part(&mono, first, ratio, from..from + WINDOW + 1);
+        pcm.truncate(piece_len(&pcm));
+        self.handed_out += pcm.len();
+        Some(Piece { from, pcm })
     }
 
     /// Everything captured since the last drain, as 16 kHz mono, while capture keeps running.
@@ -425,7 +460,7 @@ fn describe(err: cpal::Error, system: bool) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -476,6 +511,60 @@ mod tests {
         assert_eq!(tail(&buf, 1, 100, 1), &buf[..]);
         assert_eq!(tail(&buf[..9], 2, 2, 1), &[4.0, 5.0, 6.0, 7.0, 8.0]);
         assert!(tail(&[], 2, 48_000, 18).is_empty());
+    }
+
+    // A recorder with a full buffer and no device behind it.
+    pub(crate) fn recorded(samples: Vec<f32>, channels: u16, rate: u32) -> Recorder {
+        Recorder {
+            stop_tx: channel().0,
+            thread: std::thread::spawn(|| {}),
+            samples: Arc::new(Mutex::new(samples)),
+            invalid: Arc::new(AtomicBool::new(false)),
+            channels,
+            rate,
+            output_id: None,
+            id: 1,
+            handed_out: 0,
+        }
+    }
+
+    #[test]
+    fn early_pieces_are_the_same_samples_the_whole_recording_gives() {
+        for (rate, channels) in [
+            (48_000, 2),
+            (44_100, 1),
+            (96_000, 1),
+            (16_000, 1),
+            (8_000, 2),
+        ] {
+            let mut seed = 11u32;
+            let noise: Vec<f32> = (0..rate as usize * channels as usize * 65)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 16) as f32 / 65_536.0 - 0.5
+                })
+                .collect();
+            let whole = finish(noise.clone(), channels, rate).samples_16k;
+            let mut r = recorded(noise, channels, rate);
+            let mut at = 0;
+            while let Some(piece) = r.next_piece() {
+                assert_eq!(piece.from, at);
+                assert!(piece.pcm == whole[at..at + piece.pcm.len()], "{rate} Hz");
+                assert_eq!(piece.pcm.len(), crate::engine::piece_len(&whole[at..]));
+                at += piece.pcm.len();
+            }
+            assert!(whole.len() - at <= crate::engine::WINDOW, "{rate} Hz");
+            assert!(at > crate::engine::WINDOW, "{rate} Hz");
+        }
+    }
+
+    #[test]
+    fn no_early_piece_until_more_than_one_window_is_recorded() {
+        let mut r = recorded(vec![0.1; 48_000 * 30], 1, 48_000);
+        assert!(r.next_piece().is_none());
+        r.samples.lock().unwrap().extend([0.1; 48]);
+        assert!(r.next_piece().is_some());
+        assert!(r.next_piece().is_none());
     }
 
     #[test]

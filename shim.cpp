@@ -99,9 +99,13 @@ extern "C" int lstt_piece_len(const float * pcm, int n) {
     return best;
 }
 
-extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int translate, const char * lang, int threads, int abortable, const char * prompt, char * out, int out_len) {
+extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int translate, const char * lang, int threads, int abortable, const char * prompt, const char * before, char * out, int out_len) {
     if (!ctx || !out || out_len <= 0) return -1;
     out[0] = '\0';
+    // Text of the pieces before this audio, so joining follows one rule wherever the recording was split.
+    size_t used = before ? std::strlen(before) : 0;
+    if (used + 1 > static_cast<size_t>(out_len)) return -3;
+    if (used > 0) std::memcpy(out, before, used + 1);
     if (n <= 0) return 0;
     try {
         auto * wc = static_cast<struct whisper_context *>(ctx);
@@ -136,7 +140,6 @@ extern "C" int lstt_transcribe(void * ctx, const float * pcm, int n, int transla
             p.abort_callback = lstt_should_abort;
             p.abort_callback_user_data = nullptr;
         }
-        size_t used = 0;
         for (int offset = 0; offset < n;) {
             const int len = lstt_piece_len(pcm + offset, n - offset);
             if (offset > 0 && abortable && g_abort.load()) return -5;

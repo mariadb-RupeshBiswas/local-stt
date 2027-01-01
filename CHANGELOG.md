@@ -6,8 +6,18 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Faster dictation with Spoken language on Auto-detect (the default): Whisper read your audio twice, once
+  to find the language and once to write the text. It now reads it once. On an M4 Pro with Whisper Medium a
+  short dictation takes 0.45 s instead of 0.80 s, with the same text.
+- Long dictations: each finished 30 s is transcribed while you still speak, so letting go waits only for
+  the last part. The text is the same as before. Nothing extra is recorded or kept.
+
 ### Fixed
 
+- Windows: the speech engine and the summary engine were compiled without optimization, in every release so
+  far. They now run as they do in whisper.cpp's own builds. The build stops if the optimization is ever lost again.
 - CI: runs whose macOS job never got a runner are re-run again. The Mac wheel check that depends on that job
   is red too, and the re-run workflow took it for a real failure.
 

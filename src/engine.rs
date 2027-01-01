@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Opts {
     pub translate: bool,
     pub language: String,
@@ -20,6 +21,9 @@ unsafe impl Send for Engine {}
 
 const OUT_LEN: usize = 64 * 1024;
 
+/// The most audio Whisper reads at once: 30 s at 16 kHz, the shim's LSTT_WINDOW.
+pub const WINDOW: usize = 16_000 * 30;
+
 extern "C" {
     fn lstt_load(path: *const c_char, use_gpu: c_int) -> *mut c_void;
     fn lstt_transcribe(
@@ -31,9 +35,11 @@ extern "C" {
         threads: c_int,
         abortable: c_int,
         prompt: *const c_char,
+        before: *const c_char,
         out: *mut c_char,
         out_len: c_int,
     ) -> c_int;
+    fn lstt_piece_len(pcm: *const f32, n: c_int) -> c_int;
     fn lstt_free(ctx: *mut c_void);
     fn lstt_encoder_runs(ctx: *mut c_void) -> c_int;
     fn lstt_set_abort(on: c_int);
@@ -165,25 +171,27 @@ fn load_falling_back<T>(gpu: bool, load: impl Fn(bool) -> Option<T>) -> Option<(
 fn transcribe_raw(
     ctx: *mut c_void,
     pcm: &[f32],
-    translate: bool,
+    opts: &Opts,
     lang: &CStr,
-    threads: i32,
     abortable: bool,
     hint: Option<&CStr>,
+    before: &CStr,
 ) -> Result<String, String> {
     let n = c_int::try_from(pcm.len()).map_err(|_| "audio is too long".to_string())?;
+    let threads = c_int::try_from(opts.threads).unwrap_or(c_int::MAX);
     let mut out = vec![0u8; OUT_LEN];
-    // SAFETY: ctx is a live context, pcm and out are valid for the lengths passed, lang and hint (or null) are NUL-terminated.
+    // SAFETY: ctx is a live context, pcm and out are valid for the lengths passed, lang, before and hint (or null) are NUL-terminated.
     let rc = unsafe {
         lstt_transcribe(
             ctx,
             pcm.as_ptr(),
             n,
-            translate as c_int,
+            opts.translate as c_int,
             lang.as_ptr(),
             threads,
             abortable as c_int,
             hint.map_or(std::ptr::null(), CStr::as_ptr),
+            before.as_ptr(),
             out.as_mut_ptr() as *mut c_char,
             OUT_LEN as c_int,
         )
@@ -191,7 +199,7 @@ fn transcribe_raw(
     match rc {
         0 => {
             let len = out.iter().position(|&b| b == 0).unwrap_or(out.len());
-            Ok(clean(&String::from_utf8_lossy(&out[..len])))
+            Ok(String::from_utf8_lossy(&out[..len]).into_owned())
         }
         -1 => Err("engine is not ready".to_string()),
         -2 => Err("transcription failed".to_string()),
@@ -200,6 +208,14 @@ fn transcribe_raw(
         -5 => Err("preview stopped".to_string()),
         other => Err(format!("engine error {other}")),
     }
+}
+
+/// Length of the engine's next piece of a clip: all of it up to one window, else up to a quiet spot near the window's end.
+pub fn piece_len(pcm: &[f32]) -> usize {
+    let n = c_int::try_from(pcm.len()).unwrap_or(c_int::MAX);
+    // SAFETY: pcm is valid for n samples, and the shim only reads it.
+    let len = unsafe { lstt_piece_len(pcm.as_ptr(), n) };
+    usize::try_from(len).unwrap_or(0)
 }
 
 // The shim clamps by tokens; this keeps whole entries within the same character budget the words list is built with.
@@ -273,7 +289,30 @@ impl Engine {
     }
 
     pub fn transcribe(&self, pcm_16k: &[f32], opts: &Opts) -> Result<String, String> {
-        self.run(pcm_16k, opts, false, None)
+        self.transcribe_after("", pcm_16k, opts, None)
+    }
+
+    /// The raw text of `before` and this piece of a longer recording, to pass on as the next call's `before`.
+    pub fn transcribe_piece(
+        &self,
+        before: &str,
+        pcm_16k: &[f32],
+        opts: &Opts,
+        hint: Option<&str>,
+    ) -> Result<String, String> {
+        self.run(pcm_16k, opts, false, hint, before)
+    }
+
+    /// The finished text of a recording whose first pieces `transcribe_piece` already did.
+    pub fn transcribe_after(
+        &self,
+        before: &str,
+        pcm_16k: &[f32],
+        opts: &Opts,
+        hint: Option<&str>,
+    ) -> Result<String, String> {
+        self.run(pcm_16k, opts, false, hint, before)
+            .map(|raw| clean(&raw))
     }
 
     /// `transcribe` with spelling hints (names and terms) given to Whisper as its prompt.
@@ -283,12 +322,13 @@ impl Engine {
         opts: &Opts,
         hint: &str,
     ) -> Result<String, String> {
-        self.run(pcm_16k, opts, false, Some(hint))
+        self.transcribe_after("", pcm_16k, opts, Some(hint))
     }
 
     /// A live preview pass that stops early when `abort_previews(true)` is called.
     pub fn transcribe_preview(&self, pcm_16k: &[f32], opts: &Opts) -> Result<String, String> {
-        self.run(pcm_16k, opts, true, None)
+        self.run(pcm_16k, opts, true, None, "")
+            .map(|raw| clean(&raw))
     }
 
     /// `transcribe_preview` with spelling hints.
@@ -298,7 +338,8 @@ impl Engine {
         opts: &Opts,
         hint: &str,
     ) -> Result<String, String> {
-        self.run(pcm_16k, opts, true, Some(hint))
+        self.run(pcm_16k, opts, true, Some(hint), "")
+            .map(|raw| clean(&raw))
     }
 
     fn run(
@@ -307,20 +348,21 @@ impl Engine {
         opts: &Opts,
         abortable: bool,
         hint: Option<&str>,
+        before: &str,
     ) -> Result<String, String> {
+        let before = CString::new(before).map_err(|_| "text contains a NUL byte".to_string())?;
         let lang = CString::new(opts.language.as_str())
             .map_err(|_| "language contains a NUL byte".to_string())?;
-        let threads = i32::try_from(opts.threads).unwrap_or(i32::MAX);
         // A hint that cannot be passed (a NUL byte) is skipped; the words list is cleaned before it gets here.
         let hint = hint.and_then(|h| CString::new(cap_hint(h)).ok());
         transcribe_raw(
             self.ctx,
             pcm_16k,
-            opts.translate,
+            opts,
             &lang,
-            threads,
             abortable,
             hint.as_deref(),
+            &before,
         )
     }
 }
