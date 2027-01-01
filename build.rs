@@ -24,6 +24,7 @@ fn main() {
         cfg.cxxflag(flag);
     }
     let dst = cfg.build();
+    assert_optimized(&dst);
 
     cpp_shim()
         .file("shim.cpp")
@@ -149,6 +150,23 @@ fn msvc_unwind_flag() -> Option<&'static str> {
     msvc.then_some("/EHs")
 }
 
+// An unoptimized engine still works, only many times slower, so nothing else would notice.
+fn assert_optimized(dst: &std::path::Path) {
+    let cache = dst.join("build").join("CMakeCache.txt");
+    let cache = std::fs::read_to_string(&cache).expect("cannot read CMakeCache.txt");
+    for name in ["CMAKE_C_FLAGS_RELEASE:", "CMAKE_CXX_FLAGS_RELEASE:"] {
+        let line = cache.lines().find(|line| line.starts_with(name));
+        let flags = line
+            .and_then(|line| line.split_once('='))
+            .unwrap_or(("", ""))
+            .1;
+        let optimized = flags
+            .split_whitespace()
+            .any(|flag| ["/O2", "/Ox", "-O2", "-O3"].contains(&flag));
+        assert!(optimized, "{name} no optimization flag in {flags:?}");
+    }
+}
+
 fn cpp_shim() -> cc::Build {
     let mut build = cc::Build::new();
     build.cpp(true).std("c++17");
@@ -180,6 +198,7 @@ fn link_llama(whisper_dst: &std::path::Path) {
         .define("LLAMA_CURL", "OFF")
         .profile("Release")
         .build();
+    assert_optimized(&dst);
     cpp_shim()
         .file("llm_shim.cpp")
         .include("vendor/llama.cpp/include")
